@@ -3,6 +3,7 @@
 use quote::{ToTokens, quote};
 
 use crate::meta::camel_to_upper_snake;
+use crate::types::unwrap_invisible_group;
 
 /// Context for C type resolution during schema conversion.
 pub(super) struct CTypeResolver {
@@ -223,16 +224,6 @@ fn unsupported_ffi_type(ty: &syn::Type) -> syn::Error {
              `*const c_void`, or a registered handle, value struct, enum, or bitflags type"
         ),
     )
-}
-
-/// Strip the invisible `Delimiter::None` groups `macro_rules!` puts around a
-/// `$t:ty` capture. They carry no syntax of their own; nesting can occur when a
-/// capture is itself substituted into another capture's tokens.
-fn unwrap_invisible_group(mut ty: &syn::Type) -> &syn::Type {
-    while let syn::Type::Group(group) = ty {
-        ty = &group.elem;
-    }
-    ty
 }
 
 /// Check if a `syn::Type` is `c_void` or `core::ffi::c_void` (any qualification).

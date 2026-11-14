@@ -10,7 +10,7 @@ use crate::contracts::thread_safety_bound;
 use crate::meta::erase_lifetimes;
 use crate::types::{
     extract_result_types, is_handle_slice, is_self_return, is_str_slice, is_unit_type,
-    primitive_slice_elem, replace_self_type, type_ident_name,
+    primitive_slice_elem, replace_self_type, type_ident_name, unwrap_invisible_group,
 };
 
 /// A bridge/rust type pair. Used for params and return types.
@@ -103,8 +103,11 @@ enum ReturnKind {
 }
 
 fn never_return(ty: &Type, ctx: &mut AliasContext) -> Option<ReturnKind> {
+    // A `macro_rules!` capture of the return or of its success type arrives
+    // wrapped in an invisible group.
+    let ty = unwrap_invisible_group(ty);
     let result = extract_result_types(ty);
-    let success = result.as_ref().map_or(ty, |(ok, _)| ok);
+    let success = unwrap_invisible_group(result.as_ref().map_or(ty, |(ok, _)| ok));
     match success {
         Type::Never(_) => {}
         Type::Path(path)

@@ -157,6 +157,14 @@ pub(crate) fn type_ident_name(ty: &Type) -> String {
         .unwrap_or_else(|| "Error".to_string())
 }
 
+/// Strip the invisible groups around a `macro_rules!` `$t:ty` capture.
+pub(crate) fn unwrap_invisible_group(mut ty: &Type) -> &Type {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
+}
+
 pub(crate) fn is_unit_type(ty: &Type) -> bool {
     matches!(ty, Type::Tuple(t) if t.elems.is_empty())
 }

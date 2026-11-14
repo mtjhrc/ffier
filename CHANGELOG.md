@@ -11,6 +11,13 @@
   `Return::replaces_self`.
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
+- A null, uninitialized or mistyped handle aborts instead of being undefined
+  behaviour.
+
+### Added
+
+- Never-returning functions: `!`, `Never` and `Result<Never, E>`.
+- A callback may report a payload-free error as its result constant alone.
 
 ### Fixed
 

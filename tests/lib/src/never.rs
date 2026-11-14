@@ -39,3 +39,15 @@ pub fn run_never_callback(
 pub fn never_exit(status: i32) -> ! {
     std::process::exit(status)
 }
+
+macro_rules! export_captured_never {
+    ($ret:ty) => {
+        /// A never-returning signature whose return type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        pub fn captured_never_run() -> $ret {
+            Err(TestError::NumericError(74))
+        }
+    };
+}
+
+export_captured_never!(Result<Never, TestError>);

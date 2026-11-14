@@ -24,4 +24,10 @@ fn errors_cross_and_success_is_uninhabited() {
         run_never_callback(Fails),
         Err(TestError::CustomMessage)
     ));
+
+    let _: fn() -> Result<Infallible, TestError> = captured_never_run;
+    let TestError::NumericError(data) = captured_never_run().unwrap_err() else {
+        panic!("unexpected error");
+    };
+    assert_eq!(data.field_0(), 74);
 }
