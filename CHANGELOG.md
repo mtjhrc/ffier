@@ -12,6 +12,10 @@
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
 
+### Added
+
+- Never-returning functions: `!`, `Never` and `Result<Never, E>`.
+
 ### Fixed
 
 - Accept `Result<&Handle, E>` in vtable-implementable traits. The vtable
