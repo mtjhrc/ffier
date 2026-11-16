@@ -211,3 +211,32 @@ pub fn ffier_callback_success(callback: &str, err: *mut c_void) {
         "callback `{callback}` returned success but stored an error in err_out"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// Counts its drops, so freeing a shell that dropped its pointee shows up.
+    struct Counted<'a>(&'a Cell<u32>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_borrowed_shell_is_freed_without_dropping_its_pointee() {
+        let drops = Cell::new(0);
+        let value = Counted(&drops);
+        unsafe {
+            let shell = ffier_handle_new_borrowed(7, &value);
+            ffier_handle_drop::<Counted>(shell);
+        }
+        assert_eq!(drops.get(), 0);
+        drop(value);
+        assert_eq!(drops.get(), 1);
+    }
+}
