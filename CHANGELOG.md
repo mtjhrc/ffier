@@ -15,6 +15,7 @@
 ### Added
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
+- A callback may report a payload-free error as its result constant alone.
 
 ### Fixed
 
