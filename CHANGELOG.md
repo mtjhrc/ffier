@@ -6,6 +6,7 @@
 
 - Remove handle slices (`&[&T]` / `&[T]` of handles) and their C and Rust
   support types.
+- Reject borrowed handle returns (`&H`, `Result<&H, E>`), aliases included.
 - Rename the schema's `ExportedType::is_builder_type` to
   `replaces_self_by_value` and `Return::is_builder_self` to
   `Return::replaces_self`.
@@ -18,13 +19,6 @@
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
 - A callback may report a payload-free error as its result constant alone.
-
-### Fixed
-
-- Accept `Result<&Handle, E>` in vtable-implementable traits. The vtable
-  caller now uses the handle-or-null convention that the schema and C header
-  already declared; previously the crate failed to compile with a "handle
-  detection mismatch" assertion.
 
 ## 0.3.1
 
