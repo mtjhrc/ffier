@@ -17,7 +17,7 @@ pub use cfg::UnspecifiedFeatures;
 
 use ffier_schema::{
     AbiOutParam, AbiReturn, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
-    FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, RefKind, Return,
+    FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, Return,
     TraitImpl,
 };
 
@@ -975,16 +975,11 @@ fn emit_callback_error_contract(out: &mut String, ret: &Return, lib: &Library) {
         } => {
             let success = match c_convention {
                 // A NULL handle carries no result constant.
+                // Borrowed handle returns are rejected, so the handle is owned.
                 CResultConvention::HandleOrNull => {
                     let err = lib.c_type_of(err_type);
-                    // A borrowed ok handle stays owned by the callback.
-                    let handle = if ok.as_ref().is_some_and(|tr| tr.ref_kind != RefKind::None) {
-                        "a handle the callback keeps owning"
-                    } else {
-                        "an owned handle"
-                    };
                     vec![
-                        format!("On success, return {handle} and leave *err_out NULL."),
+                        "On success, return an owned handle and leave *err_out NULL.".to_string(),
                         format!("On error, return NULL and store an owned {err} in *err_out."),
                     ]
                 }
