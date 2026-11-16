@@ -11,6 +11,8 @@
   `Return::replaces_self`.
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
+- A null, uninitialized or mistyped handle aborts instead of being undefined
+  behaviour.
 
 ### Added
 
