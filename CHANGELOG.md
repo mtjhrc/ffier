@@ -7,8 +7,8 @@
 - Remove handle slices (`&[&T]` / `&[T]` of handles) and their C and Rust
   support types.
 - Reject borrowed handle returns (`&H`, `Result<&H, E>`), aliases included.
-- Rename the schema's `ExportedType::is_builder_type` to
-  `replaces_self_by_value` and `Return::is_builder_self` to
+- `#[ffier(returns_self)]` selects receiver replacement per method; the
+  schema's type-wide flag is removed and `Return::is_builder_self` is renamed
   `Return::replaces_self`.
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
@@ -19,6 +19,11 @@
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
 - A callback may report a payload-free error as its result constant alone.
+
+### Fixed
+
+- `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
+  a new handle; they used to drop it.
 
 ## 0.3.1
 
