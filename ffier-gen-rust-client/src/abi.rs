@@ -65,6 +65,19 @@ pub(crate) fn push_extern_params(
                 out.push(names.render(&ptr.name, format!("*const {}", element.c_repr_static(lib))));
                 out.push(names.render(&len.name, "usize".to_string()));
             }
+            // One parameter: the element pointer the C array declarator decays
+            // to.
+            ParamType::FixedArray { element } => {
+                let ptr = if element.ref_kind == ffier_schema::RefKind::Mut {
+                    "*mut"
+                } else {
+                    "*const"
+                };
+                out.push(names.render(
+                    &p.name,
+                    format!("{ptr} {}", element.array_element().c_repr_static(lib)),
+                ));
+            }
             ParamType::ImplTrait { .. } => {
                 out.push(names.render(&p.name, "*mut core::ffi::c_void".to_string()));
             }

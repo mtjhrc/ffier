@@ -24,18 +24,32 @@ fn emit_conversions(
     into_c: &str,
     from_c: &str,
 ) {
+    emit_conversions_generic(out, cfg, "", ty, repr, into_c, from_c);
+}
+
+/// [`emit_conversions`] with extra impl generics (e.g. `<'a> `), for a type
+/// that carries lifetime parameters.
+fn emit_conversions_generic(
+    out: &mut String,
+    cfg: Option<&Cfg>,
+    impl_generics: &str,
+    ty: &str,
+    repr: &str,
+    into_c: &str,
+    from_c: &str,
+) {
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl ffier::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
+        "impl {impl_generics}ffier::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
     )
     .unwrap();
     emit_cfg_attr(out, cfg);
-    writeln!(out, "impl ffier::IntoC<{TOKEN}> for {ty} {{").unwrap();
+    writeln!(out, "impl {impl_generics}ffier::IntoC<{TOKEN}> for {ty} {{").unwrap();
     writeln!(out, "    fn into_c(self) -> {repr} {{ {into_c} }}").unwrap();
     writeln!(out, "}}").unwrap();
     emit_cfg_attr(out, cfg);
-    writeln!(out, "impl ffier::FromC<{TOKEN}> for {ty} {{").unwrap();
+    writeln!(out, "impl {impl_generics}ffier::FromC<{TOKEN}> for {ty} {{").unwrap();
     writeln!(
         out,
         "    unsafe fn from_c(repr: {repr}) -> Self {{ {from_c} }}"
@@ -43,4 +57,16 @@ fn emit_conversions(
     .unwrap();
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
+}
+
+/// Emit `FfiTransparent` for `ty`, a client type whose Rust layout is its C
+/// representation (an enum's or flags' integer, a value struct's `#[repr(C)]`),
+/// so it may be a field, an array element, or a slice element.
+fn emit_transparent(out: &mut String, cfg: Option<&Cfg>, impl_generics: &str, ty: &str) {
+    emit_cfg_attr(out, cfg);
+    writeln!(
+        out,
+        "unsafe impl {impl_generics}ffier::FfiTransparent<{TOKEN}> for {ty} {{}}"
+    )
+    .unwrap();
 }

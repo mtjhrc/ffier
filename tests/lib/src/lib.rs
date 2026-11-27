@@ -1,4 +1,4 @@
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, BorrowedFd, OwnedFd};
@@ -508,6 +508,16 @@ impl Widget {
         }
     }
 
+    /// Import up to four planes, dmabuf-style; plane 0 is required. The callee
+    /// owns every fd passed, so each is closed when this returns, on error too.
+    #[cfg(unix)]
+    pub fn count_planes(&self, fds: [Option<OwnedFd>; 4]) -> Result<u32, TestError> {
+        if fds[0].is_none() {
+            return Err(TestError::InvalidInput());
+        }
+        Ok(fds.iter().flatten().count() as u32)
+    }
+
     /// Apply a foreign config to this widget (tests foreign param on a method).
     pub fn apply_config(
         &mut self,
@@ -591,6 +601,44 @@ macro_rules! export_gadget_ref_reader {
 
 export_gadget_reader!(gadget: Gadget);
 export_gadget_ref_reader!(Gadget);
+
+macro_rules! export_array_sums {
+    ($elem:ty, $array:ty) => {
+        /// Sum an array whose element type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        pub fn sum_captured_elements(values: [$elem; 2]) -> u32 {
+            values.iter().sum()
+        }
+
+        /// Sum an array whose whole type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        pub fn sum_captured_array(values: $array) -> u32 {
+            values.iter().sum()
+        }
+    };
+}
+
+export_array_sums!(u32, [u32; 2]);
+
+macro_rules! export_captured_array_value {
+    ($array:ty) => {
+        /// A value struct whose array field type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct CapturedArray {
+            pub values: $array,
+        }
+    };
+}
+
+export_captured_array_value!([u32; 2]);
+
+/// Sum a value struct whose array field type is a macro capture.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn captured_array_sum(captured: CapturedArray) -> u32 {
+    captured.values.iter().sum()
+}
 
 // ---------------------------------------------------------------------------
 // Config — builder pattern (by-value self -> Self)
@@ -1527,6 +1575,40 @@ pub struct InputEvent {
     pub payload: EventPayload,
 }
 
+/// Fixed-size array fields. The Rust layout is the C layout, so each field is
+/// the same bytes on both sides: the header spells them `int32_t values[2]`.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrayBundle {
+    pub values: [i32; 2],
+    pub tag: u8,
+    pub name: [u8; 3],
+}
+
+/// A lifetime-bearing value struct with an array of file descriptors.
+///
+/// `BorrowedFd<'a>` is `#[repr(transparent)]` over `RawFd`, so the array is a
+/// plain `int[4]` in C. The lifetime is the caller's borrow contract, not a
+/// wire representation.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BorrowedFdBundle<'a> {
+    pub fds: [std::os::fd::BorrowedFd<'a>; 4],
+    pub count: u32,
+}
+
+/// An array of a nested value struct, to prove the element need not be scalar.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PayloadPair {
+    pub payloads: [EventPayload; 2],
+    pub count: u32,
+}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1594,6 +1676,259 @@ pub fn event_payload_code(event: &InputEvent) -> u16 {
 /// Mutate a value struct through a mutable pointer.
 pub fn event_bump_payload_code(event: &mut InputEvent) {
     event.payload.code += 1;
+}
+
+/// Read the fd count and the first fd of a lifetime-bearing value struct.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_first<'a, 'b>(bundle: &'a BorrowedFdBundle<'b>) -> i32 {
+    if bundle.count == 0 {
+        return -1;
+    }
+    use std::os::fd::AsRawFd;
+    bundle.fds[0].as_raw_fd()
+}
+
+/// Build a lifetime-bearing value struct borrowing stdin and stdout.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_make() -> BorrowedFdBundle<'static> {
+    use std::os::fd::BorrowedFd;
+    // SAFETY: the standard streams stay open for the life of the test process.
+    let (stdin, stdout) = unsafe { (BorrowedFd::borrow_raw(0), BorrowedFd::borrow_raw(1)) };
+    BorrowedFdBundle {
+        fds: [stdin, stdout, stdin, stdout],
+        count: 2,
+    }
+}
+
+/// Take a lifetime-bearing value struct by value. The extern names it `'static`,
+/// so the client erases the lifetime at the call.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_count(bundle: BorrowedFdBundle<'_>) -> u32 {
+    bundle.count
+}
+
+/// Take a slice of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_total(bundles: &[BorrowedFdBundle<'_>]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Edit a lifetime-bearing value struct through a mutable borrow.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_bump<'a, 'b>(bundle: &'a mut BorrowedFdBundle<'b>) {
+    bundle.count += 1;
+}
+
+/// Sum the counts of a borrowed array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_total(bundles: &[BorrowedFdBundle<'_>; 2]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Take an owned array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_take(bundles: [BorrowedFdBundle<'_>; 2]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Bump every count in a mutable array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_bump(bundles: &mut [BorrowedFdBundle<'_>; 2]) {
+    for bundle in bundles {
+        bundle.count += 1;
+    }
+}
+
+/// Callback taking a lifetime-bearing value struct by value, by reference, in a
+/// slice and in an array, and mutably by reference and in an array.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait BundleSink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn by_value<'a>(&self, bundle: BorrowedFdBundle<'a>) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 1))]
+    fn by_ref<'a>(&self, bundle: &BorrowedFdBundle<'a>) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 2))]
+    fn in_slice<'a>(&self, bundles: &[BorrowedFdBundle<'a>]) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 3))]
+    fn in_array<'a>(&self, bundles: &[BorrowedFdBundle<'a>; 2]) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 4))]
+    fn bump<'a>(&self, bundle: &mut BorrowedFdBundle<'a>);
+    #[cfg_attr(feature = "ffi", ffier(index = 5))]
+    fn bump_array<'a>(&self, bundles: &mut [BorrowedFdBundle<'a>; 2]);
+}
+
+/// Drive every `BundleSink` slot with a bundle borrowing a local stdin handle,
+/// so its lifetime is not `'static`. Returns 1046633 when each reading slot
+/// returns the total `count` of the bundles it got and each `bump` slot adds
+/// one to every count.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn drive_bundle_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] sink: impl BundleSink,
+) -> u32 {
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    let mut bundle = BorrowedFdBundle {
+        fds: [fd; 4],
+        count: 3,
+    };
+    let read = sink.by_value(bundle)
+        + 10 * sink.by_ref(&bundle)
+        + 100 * sink.in_slice(&[bundle, bundle])
+        + 1000 * sink.in_array(&[bundle, bundle]);
+    sink.bump(&mut bundle);
+    let mut pair = [bundle, bundle];
+    sink.bump_array(&mut pair);
+    read + 10000 * bundle.count + 100000 * (pair[0].count + pair[1].count)
+}
+
+/// Callback taking every borrowed array shape, including borrowed fds whose
+/// lifetime is the caller's.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait ArraySink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn sum_shared(&self, values: &[i32; 2]) -> i32;
+    #[cfg_attr(feature = "ffi", ffier(index = 1))]
+    fn double_mut(&mut self, values: &mut [i32; 2]);
+    #[cfg_attr(feature = "ffi", ffier(index = 2))]
+    fn first_fd<'a>(&self, fds: &[BorrowedFd<'a>; 2]) -> i32;
+    #[cfg_attr(feature = "ffi", ffier(index = 3))]
+    fn count_fds<'a>(&self, fds: &[BorrowedFd<'a>]) -> u32;
+}
+
+/// Drive every `ArraySink` slot with arguments the library owns or borrows for
+/// the call. Returns `3 + 14 + stdin + 2` for a correct implementation.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn drive_array_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl ArraySink,
+) -> i32 {
+    use std::os::fd::AsFd;
+    let shared = sink.sum_shared(&[1, 2]);
+    let mut values = [3, 4];
+    sink.double_mut(&mut values);
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    shared + values[0] + values[1] + sink.first_fd(&[fd, fd]) + sink.count_fds(&[fd, fd]) as i32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+/// Read the first fd of a borrowed fixed-size array of borrow types.
+pub fn fd_first<'a, 'b>(fds: &'a [std::os::fd::BorrowedFd<'b>; 10]) -> i32 {
+    use std::os::fd::AsRawFd;
+    fds[0].as_raw_fd()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Count the enabled levels in a slice of an exported enum. The elements cross
+/// as their `u32` representation.
+pub fn count_enabled_levels(levels: &[LogLevel]) -> u32 {
+    levels
+        .iter()
+        .filter(|level| **level != LogLevel::Off)
+        .count() as u32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Union a slice of exported bitflags.
+pub fn union_permissions(flags: &[Permissions]) -> Permissions {
+    flags
+        .iter()
+        .fold(Permissions::empty(), |all, flag| all | *flag)
+}
+
+/// Callback receiving a slice of values.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub trait LevelSink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn take_levels(&mut self, levels: &[LogLevel]) -> u32;
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Hand a slice of values to a callback.
+pub fn feed_levels(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl LevelSink,
+    levels: &[LogLevel],
+) -> u32 {
+    sink.take_levels(levels)
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a slice of value structs. The elements cross by value, pointer + length.
+pub fn slider_event_sequence_sum(events: &[InputEvent]) -> u32 {
+    events.iter().map(|event| event.sequence).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a slice of a value struct with a nested struct field.
+pub fn slider_payload_code_sum(payloads: &[EventPayload]) -> u16 {
+    payloads.iter().map(|payload| payload.code).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a borrowed fixed-size array. C sees `const int32_t values[2]`.
+pub fn array_sum_fixed(values: &[i32; 2]) -> i32 {
+    values.iter().sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Double each element of a borrowed fixed-size array in place.
+pub fn array_double_fixed(values: &mut [i32; 2]) {
+    for value in values.iter_mut() {
+        *value *= 2;
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum the array fields of a value struct passed inline.
+pub fn array_bundle_sum(bundle: ArrayBundle) -> i32 {
+    bundle.values.iter().sum::<i32>() + i32::from(bundle.tag)
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Round-trip a value struct with array fields.
+pub fn array_bundle_make(first: i32, second: i32) -> ArrayBundle {
+    ArrayBundle {
+        values: [first, second],
+        tag: 7,
+        name: [1, 2, 3],
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a value struct with an array of nested value structs.
+pub fn payload_pair_sum(pair: &PayloadPair) -> i32 {
+    pair.payloads.iter().map(|p| i32::from(p.code)).sum::<i32>() + pair.count as i32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Return a value struct handled entirely by value that itself has array fields.
+pub fn payload_pair_make(code0: u16, code1: u16) -> PayloadPair {
+    PayloadPair {
+        payloads: [
+            EventPayload {
+                code: code0,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: code1,
+                weight: 2.0,
+            },
+        ],
+        count: 2,
+    }
 }
 
 #[cfg_attr(feature = "ffi", ffier::export)]
@@ -1788,6 +2123,74 @@ pub fn str_owned(text: &str) -> Box<str> {
 #[cfg_attr(feature = "ffi", ffier::export)]
 pub fn str_append(text: Box<str>, suffix: &str) -> Box<str> {
     format!("{text}{suffix}").into()
+}
+
+/// Join owned strings this library returned, taking both back.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_join(parts: [Box<str>; 2]) -> Box<str> {
+    format!("{}{}", parts[0], parts[1]).into()
+}
+
+/// Sum a fixed-size array of scalars passed by value.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn sum_triple(values: [u32; 3]) -> u32 {
+    values.iter().sum()
+}
+
+/// Callback that takes ownership of the fds it is handed.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait FdSink {
+    /// Fails when handed no fds at all.
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn accept(&mut self, fds: [Option<OwnedFd>; 2]) -> Result<u32, TestError>;
+}
+
+/// Count the fds received into the widget's counter; they close on return.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+impl FdSink for Widget {
+    fn accept(&mut self, fds: [Option<OwnedFd>; 2]) -> Result<u32, TestError> {
+        let received = fds.iter().flatten().count() as u32;
+        if received == 0 {
+            return Err(TestError::InvalidInput());
+        }
+        self.count += received as i32;
+        Ok(received)
+    }
+}
+
+/// Keeps the fds it is handed until it is destroyed, so a test can tell that
+/// the receiver closes them and the sender does not.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct FdKeeper {
+    fds: Vec<OwnedFd>,
+}
+
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+impl FdKeeper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keep every fd passed; returns how many arrived.
+    pub fn adopt(&mut self, fds: [Option<OwnedFd>; 4]) -> u32 {
+        let before = self.fds.len();
+        self.fds.extend(fds.into_iter().flatten());
+        (self.fds.len() - before) as u32
+    }
+}
+
+/// Hand `fds` to a callback, which takes ownership of them.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn feed_fd_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl FdSink,
+    fds: [Option<OwnedFd>; 2],
+) -> Result<u32, TestError> {
+    sink.accept(fds)
 }
 
 pub mod optional_api {
@@ -2052,6 +2455,18 @@ mod fieldless_error_client_tests {
 }
 
 #[cfg(test)]
+mod array_param_tests {
+    use super as api;
+
+    fn init() {}
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../array_params_client.rs"
+    ));
+}
+
+#[cfg(test)]
 mod receiver_default_tests {
     use super as api;
 
@@ -2157,6 +2572,10 @@ ffier::library_definition!("ft", library_tag = 1,
     bitflags Permissions,
     value EventPayload,
     value InputEvent,
+    value ArrayBundle,
+    value PayloadPair,
+    #[cfg(unix)]
+    value BorrowedFdBundle,
     trait SampleSource = 33,
     trait OptionalSource = 35,
     OptionalSource for FixedSource,
@@ -2177,11 +2596,63 @@ ffier::library_definition!("ft", library_tag = 1,
     fn clone_fd,
     fn str_owned,
     fn str_append,
+    fn str_join,
+    fn sum_triple,
+    fn sum_captured_elements,
+    fn sum_captured_array,
+    value CapturedArray,
+    fn captured_array_sum,
+    #[cfg(unix)]
+    trait FdSink = 54,
+    #[cfg(unix)]
+    FdSink for Widget,
+    #[cfg(unix)]
+    fn feed_fd_sink,
+    #[cfg(unix)]
+    FdKeeper = 58,
     fn event_sequence,
     fn event_payload_code,
     fn event_bump_payload_code,
     fn event_make,
     fn event_checked,
+    #[cfg(unix)]
+    fn fd_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_count,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_total,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_bump,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_total,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_take,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_bump,
+    #[cfg(unix)]
+    trait ArraySink = 59,
+    #[cfg(unix)]
+    trait BundleSink = 60,
+    #[cfg(unix)]
+    fn drive_bundle_sink,
+    #[cfg(unix)]
+    fn drive_array_sink,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_make,
+    fn count_enabled_levels,
+    fn union_permissions,
+    trait LevelSink = 57,
+    fn feed_levels,
+    fn slider_event_sequence_sum,
+    fn slider_payload_code_sum,
+    fn array_sum_fixed,
+    fn array_double_fixed,
+    fn array_bundle_sum,
+    fn array_bundle_make,
+    fn payload_pair_sum,
+    fn payload_pair_make,
     fn source_next_sequence,
     fn borrowed_source_next_sequence,
     fn sample_at,

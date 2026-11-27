@@ -336,13 +336,50 @@ pub enum ImplTraitRefKind {
     Mut,
 }
 
+/// How a fixed-size array parameter is passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayAccess {
+    /// `[T; N]`: the elements are converted one by one and move to the callee.
+    Owned,
+    /// `&[T; N]`: the elements are reinterpreted in place and only read.
+    Shared,
+    /// `&mut [T; N]`: the elements are reinterpreted in place and may be written.
+    Mut,
+}
+
+impl ArrayAccess {
+    /// The metadata spelling (`owned`, `shared`, `mutable`).
+    pub fn meta_ident(self) -> Ident {
+        let name = match self {
+            ArrayAccess::Owned => "owned",
+            ArrayAccess::Shared => "shared",
+            ArrayAccess::Mut => "mutable",
+        };
+        Ident::new(name, proc_macro2::Span::call_site())
+    }
+}
+
 pub enum MetaParamKind {
     Regular(MetaTypePair),
     StrSlice,
-    /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
-    /// expands to two C params (pointer to element array + length).
-    /// The `MetaTypePair` contains the element type (T, not &[T]).
+    /// `&[T]` where T crosses the ABI by value (a primitive, value struct,
+    /// enum, or bitflags) — expands to two C params (pointer to element array
+    /// plus length). The `MetaTypePair` contains the element type (T, not
+    /// &[T]).
     ValueSlice(MetaTypePair),
+    /// `[T; N]`, `&[T; N]` or `&mut [T; N]` — a fixed-size array. One C
+    /// parameter: the element pointer the C declaration's `T a[N]` decays to.
+    /// `pair` carries the element type.
+    FixedArray {
+        pair: MetaTypePair,
+        access: ArrayAccess,
+        /// Element count. Carried explicitly because the ABI pointer does not
+        /// encode it: only the callee's type does.
+        len: usize,
+        /// The borrow's own lifetime, when the source named one. Recorded so the
+        /// generated client can keep it instead of eliding it to a fresh one.
+        ref_lifetime: Option<Ident>,
+    },
     /// `impl Trait` parameter — the generator resolves concrete dispatch
     /// types from the trait map built from `@trait_impl`/`@implementable` metadata entries.
     ImplTrait {
@@ -495,6 +532,8 @@ pub struct MetaValueStruct {
     pub name: Ident,
     pub bridge_type: TokenStream,
     pub prefix: String,
+    /// Lifetime parameters, in declaration order.
+    pub lifetimes: Vec<Ident>,
     pub fields: Vec<MetaValueField>,
     /// `#[cfg(...)]` predicate for the entire struct. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -1037,6 +1076,42 @@ impl syn::parse::Parse for MetaParam {
                 let types = parse_type_pair(input)?;
                 MetaParamKind::ValueSlice(types)
             }
+            // `access` precedes the type pair: the parser reads the kind's
+            // own fields before the shared pair.
+            "fixed_array" => {
+                parse_comma(input)?;
+                expect_key(input, "access")?;
+                let access: Ident = input.parse()?;
+                let access = match access.to_string().as_str() {
+                    "owned" => ArrayAccess::Owned,
+                    "shared" => ArrayAccess::Shared,
+                    "mutable" => ArrayAccess::Mut,
+                    other => {
+                        return Err(syn::Error::new(
+                            access.span(),
+                            format!("unknown array access `{other}`"),
+                        ));
+                    }
+                };
+                parse_comma(input)?;
+                expect_key(input, "len")?;
+                let len: syn::LitInt = input.parse()?;
+                parse_comma(input)?;
+                expect_key(input, "ref_lifetime")?;
+                let ref_lifetime = parse_bracketed_list(input, Ident::parse_any)?;
+                if ref_lifetime.len() > 1 {
+                    return Err(input.error("array borrow has more than one lifetime"));
+                }
+                let ref_lifetime = ref_lifetime.into_iter().next();
+                parse_comma(input)?;
+                let types = parse_type_pair(input)?;
+                MetaParamKind::FixedArray {
+                    pair: types,
+                    access,
+                    len: len.base10_parse()?,
+                    ref_lifetime,
+                }
+            }
             "impl_trait" => {
                 parse_comma(input)?;
                 expect_key(input, "trait_name")?;
@@ -1413,6 +1488,10 @@ impl syn::parse::Parse for MetaValueStruct {
         let prefix = parse_string(input)?;
         parse_comma(input)?;
 
+        expect_key(input, "lifetimes")?;
+        let lifetimes = parse_bracketed_list(input, Ident::parse_any)?;
+        parse_comma(input)?;
+
         expect_key(input, "fields")?;
         let fields = parse_bracketed_list(input, |content| {
             let inner;
@@ -1440,6 +1519,7 @@ impl syn::parse::Parse for MetaValueStruct {
             name,
             bridge_type,
             prefix,
+            lifetimes,
             fields,
             cfg_predicate,
         })
