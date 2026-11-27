@@ -31,7 +31,7 @@ fn owned_client_type(tr: &TypeRef) -> String {
 
 /// The token whose impls cover `tr`: the foreign client's for a foreign
 /// handle, this client's for everything else.
-fn token(tr: &TypeRef, lib: &Library) -> String {
+pub(crate) fn token(tr: &TypeRef, lib: &Library) -> String {
     match lib.type_entry(&tr.type_name).map(|e| &e.kind) {
         Some(TypeKind::ForeignHandle { foreign_crate, .. }) => format!("{foreign_crate}::{TOKEN}"),
         _ => TOKEN.to_string(),
@@ -49,7 +49,17 @@ fn is_borrowed_handle(tr: &TypeRef, lib: &Library) -> bool {
 /// declarations.
 fn client_type(tr: &TypeRef, use_static: bool) -> String {
     if tr.owned {
-        owned_client_type(tr)
+        let owned = owned_client_type(&tr.array_element());
+        match (tr.array_len, tr.ref_kind) {
+            (None, _) => owned,
+            // An array taken by value moves each element; a borrowed one
+            // would need `FfiTransparent`, which owned strings lack.
+            (Some(len), RefKind::None) => format!("[{owned}; {len}]"),
+            (Some(_), _) => {
+                "compile_error!(\"ffier: a borrowed array of owned strings or paths is unsupported\")"
+                    .to_string()
+            }
+        }
     } else if use_static {
         tr.to_rust_type_static()
     } else {

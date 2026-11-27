@@ -53,9 +53,11 @@ pub(crate) fn check_forbidden_ffi_type(ty: &Type) -> Option<&'static str> {
     None
 }
 
-/// Detect `&[&T]` or `&[T]` where T is a non-primitive named type
-/// (i.e. an exported handle type). Returns the element type T if matched.
-/// Excludes `&[&str]` (handled as StrSlice).
+/// Detect `&[&T]` or `&[T]` where T is a non-primitive named type.
+///
+/// Syntax cannot tell a handle from a value struct, so this is a candidate for
+/// either. The caller resolves it against the type registry: a value struct
+/// element is a [`slice_elem`], a handle element is rejected.
 pub(crate) fn handle_slice_elem(ty: &Type) -> Option<&Type> {
     let Type::Reference(ref_ty) = ty else {
         return None;
@@ -88,14 +90,16 @@ pub(crate) fn handle_slice_elem(ty: &Type) -> Option<&Type> {
     Some(elem)
 }
 
-/// Compat wrapper — returns true for `&[&T]` or `&[T]` handle slices.
-pub(crate) fn is_handle_slice(ty: &Type) -> bool {
-    handle_slice_elem(ty).is_some()
-}
-
-/// Detect `&[T]` where T is a primitive type (u32, i64, bool, etc.).
-/// Returns the element type T if matched.
-/// Excludes `&[u8]` (already handled as `FfierBytes`/bytes).
+/// Detect `&[T]` where `T` crosses the ABI by value.
+///
+/// This is one shape for every such element: a pointer plus a length. A
+/// primitive (`u32`, `f64`, ...) and a value struct, enum, or bitflags are the
+/// same here — the element's C layout is its Rust layout, so nothing is
+/// converted per element.
+///
+/// Returns the element type. Excluded, because they are different shapes:
+/// `&[u8]` (`FfierBytes`), `&[&str]` (`StrSlice`), and `&[&T]` / `&[T]` of a
+/// handle (rejected: a borrowed handle slice could not preserve lifetimes).
 pub(crate) fn slice_elem(ty: &Type) -> Option<&Type> {
     let Type::Reference(ref_ty) = ty else {
         return None;
@@ -103,7 +107,7 @@ pub(crate) fn slice_elem(ty: &Type) -> Option<&Type> {
     let Type::Slice(sl) = &*ref_ty.elem else {
         return None;
     };
-    // Must not have an inner reference — &[T] not &[&T]
+    // A reference element is a slice of borrows, not a slice of values.
     if matches!(&*sl.elem, Type::Reference(_)) {
         return None;
     }
@@ -116,11 +120,34 @@ pub(crate) fn slice_elem(ty: &Type) -> Option<&Type> {
         .last()
         .map(|s| s.ident.to_string())
         .unwrap_or_default();
-    // Must be a primitive, but not u8 (which is already handled as bytes)
-    if name == "u8" || !PRIMITIVES.contains(&name.as_str()) {
+    // `u8` is `FfierBytes`; `str` is `StrSlice`.
+    if name == "u8" || name == "str" {
         return None;
     }
     Some(&*sl.elem)
+}
+
+/// Compat wrapper — returns true for `&[&T]` or `&[T]` of a named type.
+pub(crate) fn is_handle_slice(ty: &Type) -> bool {
+    handle_slice_elem(ty).is_some()
+}
+
+/// Detect `&[&T]`: a slice of borrowed handles, which has no C representation.
+///
+/// Distinct from `&[T]` of a named type, where the element is a value rather
+/// than a borrow and the C array holds the values themselves.
+pub(crate) fn is_borrowed_handle_slice(ty: &Type) -> bool {
+    let Type::Reference(reference) = ty else {
+        return false;
+    };
+    let Type::Slice(slice) = &*reference.elem else {
+        return false;
+    };
+    let Type::Reference(inner) = &*slice.elem else {
+        return false;
+    };
+    // `&[&str]` is a string slice, handled by `is_str_slice`.
+    !matches!(&*inner.elem, Type::Path(tp) if tp.path.is_ident("str"))
 }
 
 pub(crate) fn extract_result_types(ty: &Type) -> Option<(Type, Type)> {
@@ -247,4 +274,45 @@ pub(crate) fn is_primitive(ty: &Type) -> bool {
     let Type::Path(tp) = ty else { return false };
     tp.path.segments.len() == 1
         && PRIMITIVES.contains(&tp.path.segments[0].ident.to_string().as_str())
+}
+
+/// Split `[T; N]` into its element type and length.
+///
+/// `N` must be a literal integer: the schema carries a concrete length, so a
+/// const generic or a `const` expression has nothing to record. Accepted only
+/// where the length is inherent to the type; see [`TypeRef::array_len`] for
+/// where an array can appear.
+pub(crate) fn array_parts(ty: &Type) -> Option<(&Type, usize)> {
+    let Type::Array(array) = unwrap_invisible_group(ty) else {
+        return None;
+    };
+    let syn::Expr::Lit(lit) = &array.len else {
+        return None;
+    };
+    let syn::Lit::Int(int) = &lit.lit else {
+        return None;
+    };
+    let len = int.base10_parse::<usize>().ok()?;
+    Some((&array.elem, len))
+}
+
+/// Reject `[T; N]` whose length is not a usable literal.
+///
+/// Without this the array is simply not recognised, and the user sees the
+/// generic "unsupported FFI type" message instead of the real reason.
+pub(crate) fn array_len_error(ty: &Type) -> Option<syn::Error> {
+    let ty = unwrap_invisible_group(ty);
+    let Type::Array(array) = ty else { return None };
+    match array_parts(ty) {
+        Some((_, 0)) => Some(syn::Error::new_spanned(
+            &array.len,
+            "ffier fixed-size arrays cannot be empty: C does not allow `T a[0]`",
+        )),
+        Some(_) => None,
+        None => Some(syn::Error::new_spanned(
+            &array.len,
+            "ffier fixed-size arrays need a literal integer length, e.g. `[u8; 16]`; \
+             const generics and const expressions are not part of the schema",
+        )),
+    }
 }

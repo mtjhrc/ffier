@@ -47,6 +47,19 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
 
     let (reexport_helpers, reexport_bundle) = reexport_helpers(&[&helper_mod_name], &cfg_attr);
     let bridge_type = quote! { $crate::#helper_mod_name::__NativeType };
+    // `bitflags!` makes only its inner type `#[repr(transparent)]` over the
+    // integer; the public struct carries just the user's attributes. A struct
+    // with one field and that field's size and alignment has the field's layout,
+    // and every bit pattern is a valid set of flags, so assert the size and
+    // alignment rather than requiring `#[repr(transparent)]`.
+    let ffi_transparent = crate::ffi_traits::ffi_transparent_impl(&quote! {}, &bridge_type, &[]);
+    let layout_check = quote! {
+        const _: () = assert!(
+            core::mem::size_of::<#bridge_type>() == core::mem::size_of::<#repr_ident>()
+                && core::mem::align_of::<#bridge_type>() == core::mem::align_of::<#repr_ident>(),
+            "ffier: a bitflags type must have the layout of its integer",
+        );
+    };
     let conversions = crate::ffi_traits::local_conversions(
         &quote! {},
         &bridge_type,
@@ -70,6 +83,8 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
         macro_rules! #internal_macro_name {
             #reexport_helpers
             (@on_library_export, $__type_tag:expr, [$($__handle:ident),*], [$($__value:ident),*]) => {
+                #layout_check
+                #ffi_transparent
                 #conversions
                 impl ffier::FfiBorrow<__FfierLocalToken> for #bridge_type {
                     fn borrow_as_c(&self) -> #repr_ident { self.bits() }

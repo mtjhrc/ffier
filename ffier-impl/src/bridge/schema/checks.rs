@@ -83,6 +83,15 @@ impl TypeChecks {
     fn assert_type(&self, rust_type: &TokenStream, actual: &TokenStream) -> Option<TokenStream> {
         let tr = self.resolver.type_ref_from_tokens(rust_type).ok()?;
         let base = self.declared_type(&tr.type_name)?;
+        // An array field (`[T; N]`) is checked as a whole; the borrow of a
+        // `&[T; N]` parameter is not part of its element pair.
+        let base = match tr.array_len {
+            Some(len) => {
+                let len = proc_macro2::Literal::usize_unsuffixed(len);
+                quote! { [#base; #len] }
+            }
+            None => base,
+        };
         let expected = match tr.ref_kind {
             RefKind::None => base,
             RefKind::Shared => quote! { &'static #base },
@@ -103,7 +112,9 @@ impl TypeChecks {
 
     pub(in crate::bridge) fn method(&self, method: &MetaMethod) -> Option<TokenStream> {
         let params = method.params.iter().filter_map(|param| match &param.kind {
-            MetaParamKind::Regular(tp) | MetaParamKind::ValueSlice(tp) => Some(tp),
+            MetaParamKind::Regular(tp)
+            | MetaParamKind::ValueSlice(tp)
+            | MetaParamKind::FixedArray { pair: tp, .. } => Some(tp),
             _ => None,
         });
         let ret = match &method.ret {
