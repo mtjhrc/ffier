@@ -96,7 +96,7 @@ pub(crate) fn is_handle_slice(ty: &Type) -> bool {
 /// Detect `&[T]` where T is a primitive type (u32, i64, bool, etc.).
 /// Returns the element type T if matched.
 /// Excludes `&[u8]` (already handled as `FfierBytes`/bytes).
-pub(crate) fn primitive_slice_elem(ty: &Type) -> Option<&Type> {
+pub(crate) fn slice_elem(ty: &Type) -> Option<&Type> {
     let Type::Reference(ref_ty) = ty else {
         return None;
     };
