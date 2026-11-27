@@ -177,7 +177,7 @@ pub(crate) fn lift_param(
                 exprs: vec![quote! { &#binding }],
             }
         }
-        MetaParamKind::PrimitiveSlice(_) => {
+        MetaParamKind::ValueSlice(_) => {
             let slice = lift_slice();
             let binding = format_ident!("__{id}_slice");
             Converted {
@@ -216,7 +216,7 @@ pub(crate) fn lower_arg(
             }
         }
         // Primitives are layout-compatible with their CRepr.
-        MetaParamKind::PrimitiveSlice(_) => Converted {
+        MetaParamKind::ValueSlice(_) => Converted {
             pre: Vec::new(),
             exprs: vec![quote! { #id.as_ptr() }, quote! { #id.len() }],
         },
