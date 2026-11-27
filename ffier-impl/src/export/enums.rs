@@ -102,6 +102,7 @@ pub(super) fn exportable_enum(input: DeriveInput, export_cfg: &ExportCfg) -> Tok
 
     let (reexport_helpers, reexport_bundle) = reexport_helpers(&[&helper_mod_name], &cfg_attr);
     let bridge_type = quote! { $crate::#helper_mod_name::__NativeType };
+    let ffi_transparent = crate::ffi_traits::ffi_transparent_impl(&quote! {}, &bridge_type, &[]);
     let conversions = crate::ffi_traits::local_conversions(
         &quote! {},
         &bridge_type,
@@ -133,6 +134,7 @@ pub(super) fn exportable_enum(input: DeriveInput, export_cfg: &ExportCfg) -> Tok
         macro_rules! #internal_macro_name {
             #reexport_helpers
             (@on_library_export, $__type_tag:expr, [$($__handle:ident),*], [$($__value:ident),*]) => {
+                #ffi_transparent
                 #conversions
                 impl ffier::FfiBorrow<__FfierLocalToken> for #bridge_type {
                     fn borrow_as_c(&self) -> #repr_ident { *self as #repr_ident }

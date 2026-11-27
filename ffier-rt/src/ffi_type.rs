@@ -317,6 +317,250 @@ impl<Tok> FromC<Tok> for &mut [u8] {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fixed-size arrays
+// ---------------------------------------------------------------------------
+//
+// `&[T; N]` crosses as a pointer to the element's C representation, which is
+// what the C parameter `T a[N]` decays to. The elements are reinterpreted
+// rather than converted, so `T`'s Rust layout must be identical to its `CRepr`.
+//
+// That property cannot be inferred from size and alignment alone: a `u8` and a
+// `bool` agree on both yet only one is valid for every bit pattern. It is
+// therefore declared by the [`FfiTransparent`] marker trait, which is implemented for
+// exactly the set of types that may appear as a value-struct field — the same
+// layout guarantee is needed in both positions. A type without the impl (a
+// handle, a `Box<str>`, a path) fails to compile where it is used, naming the
+// requirement, instead of being reinterpreted.
+//
+// The helpers are free functions rather than `FfiType` impls: an `impl` for
+// `&[T; N]` would overlap the blanket `impl` for `&T where T: FfiHandle`.
+// Slices take the same route — `&[u32]` has no `FfiType` impl either, since a
+// slice needs the pointer *and* a length parameter.
+
+/// Whether a type's Rust layout is identical to its C representation.
+///
+/// This is the property a value-struct field, a fixed-size array element, and a
+/// slice element all need: the Rust bytes *are* the C bytes, so no conversion
+/// happens between them. The name mirrors `#[repr(transparent)]` without
+/// requiring it — a scalar is transparent in this sense on its own, and a value
+/// struct is one because every field is.
+///
+/// ```
+/// # use ffier_rt::{FfiTransparent, FfiType};
+/// # struct Tok;
+/// # #[repr(transparent)] #[derive(Clone, Copy)] struct Meters(i32);
+/// impl FfiType<Tok> for Meters { type CRepr = i32; }
+/// unsafe impl FfiTransparent<Tok> for Meters {}
+/// ```
+///
+/// # Safety
+/// `Self` and `<Self as FfiType<Tok>>::CRepr` must have the same size,
+/// alignment and layout, so the C bytes can be read as `Self` in place.
+///
+/// Value validity is the C caller's contract, not this trait's: an enum
+/// discriminant, or an fd number (never `-1` for `BorrowedFd` / `OwnedFd`), is
+/// only valid if C produced a valid one. What must not implement this trait is
+/// a type whose Rust representation differs from its C one — a handle, an
+/// owning `Box`, a fat pointer — because reinterpreting the C bytes would then
+/// read a pointer or a length that was never there.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot cross the ffier ABI as a plain value",
+    label = "not a value type: its Rust layout is not its C representation",
+    note = "a value struct field, a fixed-size array element, and a slice element must \
+            be layout-identical to their C form",
+    note = "scalars, enums, bitflags, borrow types (`BorrowedFd`, `OwnedFd`, `BorrowedHandle`, \
+            `OwnedHandle`) and other value structs qualify",
+    note = "handles, `Box<str>`, `&str`, `&[u8]` and `&Path` do not: they cross as opaque \
+            pointers or as pointer-plus-length, so they cannot be reinterpreted in place"
+)]
+pub unsafe trait FfiTransparent<Tok>: FfiType<Tok> {}
+
+/// Compiles only for an [`FfiTransparent`] `T`. Generated code names it to
+/// check a value-struct field, so the check cannot be satisfied without the
+/// unsafe impl.
+#[doc(hidden)]
+pub fn ffier_assert_transparent<Tok, T: FfiTransparent<Tok>>() {}
+
+/// The scalars, whose Rust value is their own C representation.
+macro_rules! impl_transparent {
+    ($($ty:ty),* $(,)?) => {$(
+        unsafe impl<Tok> FfiTransparent<Tok> for $ty {}
+    )*};
+}
+
+impl_transparent!(
+    i8, i16, i32, i64, u8, u16, u32, u64, isize, usize, f32, f64, bool,
+);
+
+/// File descriptors are `#[repr(transparent)]` over the integer C sees.
+#[cfg(unix)]
+mod fd_transparent {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+
+    use super::FfiTransparent;
+
+    unsafe impl<Tok> FfiTransparent<Tok> for BorrowedFd<'_> {}
+    unsafe impl<Tok> FfiTransparent<Tok> for OwnedFd {}
+}
+
+/// Windows handles are `#[repr(transparent)]` over the pointer C sees.
+#[cfg(windows)]
+mod handle_transparent {
+    use std::os::windows::io::{BorrowedHandle, OwnedHandle};
+
+    use super::FfiTransparent;
+
+    unsafe impl<Tok> FfiTransparent<Tok> for BorrowedHandle<'_> {}
+    unsafe impl<Tok> FfiTransparent<Tok> for OwnedHandle {}
+}
+
+/// View a Rust slice of values as the C slice C expects.
+///
+/// The elements are not converted: the returned slice is a reinterpretation of
+/// the same bytes at the element's C representation, so `FfiTransparent` is what
+/// makes it sound. Only the pointer type changes, which is the whole of the
+/// conversion — the length is unchanged because the element size is.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+pub fn ffier_slice_c<Tok, T: FfiTransparent<Tok>>(values: &[T]) -> &[T::CRepr] {
+    // SAFETY: `FfiTransparent` guarantees the element's Rust bytes are its C
+    // bytes, so the slice has the same length and layout under either type.
+    unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<T::CRepr>(), values.len()) }
+}
+
+/// View a C slice of an element's representation as the Rust slice it stands
+/// for.
+///
+/// The inverse of [`ffier_slice_c`]. `FfiTransparent` makes the layouts agree,
+/// but a C value is not necessarily a valid `T`: an enum discriminant or an fd
+/// number is only valid if C produced a valid one.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+///
+/// # Safety
+/// Every element of `values` must be a valid `T`.
+#[doc(hidden)]
+pub unsafe fn ffier_slice_rust<Tok, T: FfiTransparent<Tok>>(values: &[T::CRepr]) -> &[T] {
+    // SAFETY: `FfiTransparent` guarantees the element's C bytes have the Rust
+    // layout, and the caller guarantees each one is a valid `T`.
+    unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<T>(), values.len()) }
+}
+
+/// A fixed-size array of values is itself a value: its layout is `N` copies of
+/// the element's, and its C representation is the same array.
+impl<Tok, T: FfiTransparent<Tok>, const N: usize> FfiType<Tok> for [T; N] {
+    type CRepr = [T::CRepr; N];
+}
+
+// SAFETY: the array's layout is `N` elements of `T`, each of which is layout
+// identical to its C representation, so the whole array is too.
+unsafe impl<Tok, T: FfiTransparent<Tok>, const N: usize> FfiTransparent<Tok> for [T; N] {}
+
+/// Lend a borrowed fixed-size array to C as a pointer to the element's C
+/// representation.
+///
+/// The cast is the ABI: a C parameter declared `T a[N]` decays to `T*`. The
+/// `FfiTransparent` bound is what makes reinterpreting the elements sound, so an
+/// element that does not declare it fails to compile here.
+pub fn ffier_array_ptr<Tok, T: FfiTransparent<Tok>, const N: usize>(
+    array: &[T; N],
+) -> *const T::CRepr {
+    array.as_ptr().cast::<T::CRepr>()
+}
+
+/// [`ffier_array_ptr`] for a mutable borrow.
+pub fn ffier_array_ptr_mut<Tok, T: FfiTransparent<Tok>, const N: usize>(
+    array: &mut [T; N],
+) -> *mut T::CRepr {
+    array.as_mut_ptr().cast::<T::CRepr>()
+}
+
+/// Borrow a C array of `N` elements as `&[T; N]`.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+///
+/// # Safety
+/// `ptr` must point to `N` elements that are each a valid `T`, and stay valid
+/// for the reference the caller takes.
+///
+/// # Panics
+/// If `ptr` is null.
+#[doc(hidden)]
+pub unsafe fn ffier_array_ref<'a, Tok, T: FfiTransparent<Tok>, const N: usize>(
+    ptr: *const T::CRepr,
+) -> &'a [T; N] {
+    assert!(!ptr.is_null(), "ffier: an array argument must not be null");
+    // Going through the slice establishes the element count rather than
+    // asserting it, so `try_from` cannot fail: the length is checked by
+    // construction.
+    let slice = unsafe { core::slice::from_raw_parts(ptr.cast::<T>(), N) };
+    <&[T; N]>::try_from(slice).expect("slice has exactly N elements")
+}
+
+/// [`ffier_array_ref`] for a mutable borrow.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+///
+/// # Safety
+/// As [`ffier_array_ref`], plus exclusive access for the reference's lifetime.
+///
+/// # Panics
+/// If `ptr` is null.
+#[doc(hidden)]
+pub unsafe fn ffier_array_ref_mut<'a, Tok, T: FfiTransparent<Tok>, const N: usize>(
+    ptr: *mut T::CRepr,
+) -> &'a mut [T; N] {
+    assert!(!ptr.is_null(), "ffier: an array argument must not be null");
+    let slice = unsafe { core::slice::from_raw_parts_mut(ptr.cast::<T>(), N) };
+    <&mut [T; N]>::try_from(slice).expect("slice has exactly N elements")
+}
+
+/// Convert each element of an owned array to its C representation.
+///
+/// An array taken by value crosses as a pointer to `N` elements, which is what
+/// a C parameter `T a[N]` decays to. Unlike a borrowed array, its elements are
+/// converted one by one rather than reinterpreted, so `T`'s Rust and C layouts
+/// may differ (`Option<OwnedFd>` is an `int` with `-1` for `None`), and an
+/// owning element moves: every element is consumed into the returned array.
+/// Pass it to C with `.as_ptr()`, keeping it alive for the call.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+#[doc(hidden)]
+pub fn ffier_array_into_c<Tok, T: IntoC<Tok>, const N: usize>(values: [T; N]) -> [T::CRepr; N] {
+    const { assert!(!T::IS_HANDLE, "ffier: handles cannot be array elements") };
+    values.map(IntoC::into_c)
+}
+
+/// Take an owned array of `N` elements from C, converting each one.
+///
+/// The inverse of [`ffier_array_into_c`]. The memory behind `ptr` stays the
+/// caller's and is only read; ownership of what each element stands for (an
+/// fd, say) moves into the returned array.
+///
+/// Generated code calls this; it is not part of the hand-written API.
+///
+/// # Safety
+/// `ptr` must point to `N` initialized elements, each valid for
+/// [`FromC::from_c`]. The caller must not use what the elements own afterwards.
+///
+/// # Panics
+/// If `ptr` is null.
+#[doc(hidden)]
+pub unsafe fn ffier_array_from_c<Tok, T: FromC<Tok>, const N: usize>(ptr: *const T::CRepr) -> [T; N]
+where
+    T::CRepr: Copy,
+{
+    const { assert!(!T::IS_HANDLE, "ffier: handles cannot be array elements") };
+    assert!(!ptr.is_null(), "ffier: an array argument must not be null");
+    // SAFETY: the caller guarantees `N` initialized elements at `ptr`, which is
+    // aligned like any C array of `T::CRepr`; `[C; N]` is `N` consecutive `C`,
+    // and `C: Copy` makes the read a plain copy.
+    let raw: [T::CRepr; N] = unsafe { ptr.cast::<[T::CRepr; N]>().read() };
+    // SAFETY: each element is valid for `from_c` (caller).
+    raw.map(|repr| unsafe { T::from_c(repr) })
+}
+
 /// OS paths reuse the byte representation of the platform `OsStr`.
 impl<Tok> FfiType<Tok> for &Path {
     type CRepr = FfierBytes;
@@ -497,5 +741,91 @@ mod windows_handle {
                 Some(unsafe { BorrowedHandle::borrow_raw(handle) })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod array_tests {
+    use super::*;
+
+    struct Tok;
+
+    /// A layout-identical newtype, as a macro-exported type would be.
+    #[repr(transparent)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Meters(i32);
+
+    impl FfiType<Tok> for Meters {
+        type CRepr = i32;
+    }
+    unsafe impl FfiTransparent<Tok> for Meters {}
+
+    #[test]
+    fn borrowed_array_round_trips_through_the_pointer() {
+        let values = [3i32, 4, 5, 6];
+        let ptr = ffier_array_ptr::<Tok, i32, 4>(&values);
+        let borrowed: &[i32; 4] = unsafe { ffier_array_ref::<Tok, i32, 4>(ptr) };
+        assert_eq!(*borrowed, values);
+    }
+
+    #[test]
+    fn mutable_borrow_writes_through() {
+        let mut values = [1i32, 2];
+        let ptr = ffier_array_ptr_mut::<Tok, i32, 2>(&mut values);
+        let borrowed: &mut [i32; 2] = unsafe { ffier_array_ref_mut::<Tok, i32, 2>(ptr) };
+        borrowed[0] = 9;
+        assert_eq!(values, [9, 2]);
+    }
+
+    /// The layout-identical type crosses as its own bytes, and the reference
+    /// comes back with the lifetime the caller asked for rather than `'static`.
+    #[test]
+    fn a_transparent_newtype_is_reinterpreted_not_converted() {
+        let values = [Meters(7), Meters(8)];
+        let ptr = ffier_array_ptr::<Tok, Meters, 2>(&values);
+        let borrowed: &[Meters; 2] = unsafe { ffier_array_ref::<Tok, Meters, 2>(ptr) };
+        assert_eq!(*borrowed, values);
+    }
+
+    /// Scalars and a declared newtype resolve the proof. (A handle has no impl,
+    /// which the compile-fail fixtures check.)
+    #[test]
+    fn scalars_and_declared_newtypes_are_transparent() {
+        ffier_assert_transparent::<Tok, i32>();
+        ffier_assert_transparent::<Tok, Meters>();
+        ffier_assert_transparent::<Tok, bool>();
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be null")]
+    fn a_null_borrowed_array_is_rejected() {
+        let _ = unsafe { ffier_array_ref::<Tok, i32, 2>(core::ptr::null()) };
+    }
+
+    /// An owned array converts each element, so an owning element moves: the
+    /// fds come back as the same numbers, and `None` crosses as `-1`.
+    #[cfg(unix)]
+    #[test]
+    fn owned_array_moves_each_element() {
+        use std::os::fd::{AsRawFd, OwnedFd};
+
+        let (read, write) = std::io::pipe().unwrap();
+        let fds: [Option<OwnedFd>; 3] = [Some(read.into()), None, Some(write.into())];
+        let raw_read = fds[0].as_ref().unwrap().as_raw_fd();
+        let raw_write = fds[2].as_ref().unwrap().as_raw_fd();
+
+        let c = ffier_array_into_c::<Tok, _, 3>(fds);
+        assert_eq!(c, [raw_read, -1, raw_write]);
+
+        let back: [Option<OwnedFd>; 3] = unsafe { ffier_array_from_c::<Tok, _, 3>(c.as_ptr()) };
+        assert_eq!(back[0].as_ref().map(AsRawFd::as_raw_fd), Some(raw_read));
+        assert!(back[1].is_none());
+        assert_eq!(back[2].as_ref().map(AsRawFd::as_raw_fd), Some(raw_write));
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be null")]
+    fn a_null_owned_array_is_rejected() {
+        let _: [i32; 2] = unsafe { ffier_array_from_c::<Tok, _, 2>(core::ptr::null()) };
     }
 }

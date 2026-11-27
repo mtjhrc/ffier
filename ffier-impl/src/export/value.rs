@@ -26,14 +26,29 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
             .to_compile_error()
             .into();
     }
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
+    // Lifetime parameters are a borrow contract on the caller, not a wire
+    // representation: C sees the same `#[repr(C)]` bytes for every `'a`. Type
+    // and const parameters stay rejected, since the layout would differ per
+    // instantiation and the schema has no way to name them.
+    let lifetime_only =
+        input.generics.where_clause.is_none()
+            && input.generics.params.iter().all(
+                |param| matches!(param, syn::GenericParam::Lifetime(lt) if lt.bounds.is_empty()),
+            );
+    if !lifetime_only {
         return syn::Error::new_spanned(
             &input.generics,
-            "ffier value structs cannot be generic; references and lifetimes are not supported",
+            "ffier value structs support only lifetime parameters; type parameters and \
+             const generics have no single C layout",
         )
         .to_compile_error()
         .into();
     }
+    let lifetimes: Vec<syn::Ident> = input
+        .generics
+        .lifetimes()
+        .map(|lt| lt.lifetime.ident.clone())
+        .collect();
 
     let mut has_repr_c = false;
     for attr in &input.attrs {
@@ -90,6 +105,7 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
     let helper_mod_name = format_ident!("_ffier_value_{value_snake}");
     let mut ctx = AliasContext::new(helper_mod_name.clone());
     let mut field_meta = Vec::new();
+    let mut field_types = Vec::new();
     for field in &fields.named {
         if let Some(attr) = field
             .attrs
@@ -129,14 +145,34 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
             .to_compile_error()
             .into();
         }
-        let bridge_type = ctx.alias_tokens(field_ty);
+        if let Some(error) = crate::types::array_len_error(field_ty) {
+            return error.to_compile_error().into();
+        }
+        // An array field keeps its shape and only aliases its element, so the
+        // helper module never sees `super::[T; N]`, which is not a path.
+        let bridge_type = ctx.bridge_tokens(field_ty);
         field_meta.push(quote! {
             { name = #field_name, bridge_type = (#bridge_type), rust_type = (#field_ty), }
         });
+        field_types.push(bridge_type);
     }
 
-    // Resolve the struct at its definition site without requiring a root re-export.
-    let value_type = ctx.alias_tokens(&syn::parse_quote!(#name));
+    // Resolve the struct at its definition site without requiring a root
+    // re-export. A lifetime parameter is part of the type, so the alias declares
+    // one formal per lifetime.
+    let lts: Vec<syn::Lifetime> = lifetimes
+        .iter()
+        .map(|lt| syn::Lifetime::new(&format!("'{lt}"), lt.span()))
+        .collect();
+    let named: syn::Type = if lifetimes.is_empty() {
+        syn::parse_quote!(#name)
+    } else {
+        syn::parse_quote!(#name<#(#lts),*>)
+    };
+    let value_type = ctx.alias_tokens_with(&named, &lts);
+    // The schema metadata names the type outside any impl, where only the
+    // erased `'static` instantiation exists.
+    let bridge_type = ctx.alias_tokens(&named);
     let local_type_aliases = ctx.local_type_aliases();
     let counter = MACRO_COUNTER.fetch_add(1, Ordering::SeqCst);
     let internal_macro_name = format_ident!("__ffier_internal_value_{value_snake}_{counter}");
@@ -146,24 +182,38 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
 
     let (reexport_helpers, reexport_bundle) = reexport_helpers(&[&helper_mod_name], &cfg_attr);
 
-    let none = quote! {};
+    // The impls are generic over the struct's own lifetimes, so `FfiType` is
+    // implemented for every `S<'a>` rather than a single chosen instantiation.
+    let impl_generics: proc_macro2::TokenStream = if lifetimes.is_empty() {
+        quote! {}
+    } else {
+        quote! { <#(#lts),*> }
+    };
+    // A value struct's Rust definition *is* its C layout, which is exactly what
+    // `FfiTransparent` declares, so it may be a field, an array element, or a
+    // slice element.
+    let transparent = crate::ffi_traits::ffi_transparent_impl(
+        &impl_generics,
+        &quote! { #value_type },
+        &field_types,
+    );
     let conversions = [
         crate::ffi_traits::local_conversions(
-            &none,
+            &impl_generics,
             &quote! { #value_type },
             &quote! { #value_type },
             quote! { self },
             quote! { repr },
         ),
         crate::ffi_traits::local_conversions(
-            &none,
+            &impl_generics,
             &quote! { &#value_type },
             &quote! { *const #value_type },
             quote! { self },
             quote! { unsafe { &*repr } },
         ),
         crate::ffi_traits::local_conversions(
-            &none,
+            &impl_generics,
             &quote! { &mut #value_type },
             &quote! { *mut #value_type },
             quote! { self },
@@ -173,14 +223,14 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
         // explicit rather than relying on the null pointer optimization;
         // both compile to the same code.
         crate::ffi_traits::local_conversions(
-            &none,
+            &impl_generics,
             &quote! { Option<&#value_type> },
             &quote! { *const #value_type },
             quote! { self.map_or(core::ptr::null(), |value| value) },
             quote! { if repr.is_null() { None } else { Some(unsafe { &*repr }) } },
         ),
         crate::ffi_traits::local_conversions(
-            &none,
+            &impl_generics,
             &quote! { Option<&mut #value_type> },
             &quote! { *mut #value_type },
             quote! { self.map_or(core::ptr::null_mut(), |value| value) },
@@ -211,14 +261,16 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
                 // The Rust definition is the C layout: value structs are
                 // `#[repr(C)]` and all field types already have a C
                 // representation, so no conversion is needed.
+                #transparent
                 #(#conversions)*
             };
             ($prefix:literal, $__type_tag:expr, $callback:path $(, $($rest:tt)*)?) => {
                 $callback! { {
                     @exported_value,
                     name = #name,
-                    bridge_type = (#value_type),
+                    bridge_type = (#bridge_type),
                     prefix = $prefix,
+                    lifetimes = [#(#lifetimes),*],
                     fields = [#(#field_meta),*],
                     #cfg_pred_tokens
                 } $(, $($rest)*)? }

@@ -31,7 +31,7 @@ fn owned_client_type(tr: &TypeRef) -> String {
 
 /// The token whose impls cover `tr`: the foreign client's for a foreign
 /// handle, this client's for everything else.
-fn token(tr: &TypeRef, lib: &Library) -> String {
+pub(crate) fn token(tr: &TypeRef, lib: &Library) -> String {
     match lib.type_entry(&tr.type_name).map(|e| &e.kind) {
         Some(TypeKind::ForeignHandle { foreign_crate, .. }) => format!("{foreign_crate}::{TOKEN}"),
         _ => TOKEN.to_string(),

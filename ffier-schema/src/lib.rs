@@ -255,6 +255,14 @@ pub struct TypeRef {
     /// use this to emit `Box<str>` and the caller must free the value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owned: bool,
+    /// Fixed array length when this reference names `[T; N]`.
+    ///
+    /// Set on a value-struct field, and on the element of a
+    /// [`ParamType::FixedArray`], whose `ref_kind` is then the array's access.
+    /// A field is plain `#[repr(C)]` layout; a parameter crosses as the element
+    /// pointer C's `T a[N]` parameter decays to. Arrays are never returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_len: Option<usize>,
 }
 
 /// How a type is accessed at a usage site.
@@ -279,75 +287,63 @@ impl TypeRef {
         }
     }
 
+    /// True when this reference is a fixed-size array.
+    pub fn is_array(&self) -> bool {
+        self.array_len.is_some()
+    }
+
+    /// The element type of a fixed-size array, with no borrow and no length.
+    ///
+    /// `&[T; N]` borrows the whole array rather than each element, and `N`
+    /// belongs to the array rather than to `T`. Both are dropped so what remains
+    /// is the type that actually crosses the ABI, one element at a time.
+    pub fn array_element(&self) -> TypeRef {
+        TypeRef {
+            ref_kind: RefKind::None,
+            ref_lifetime: None,
+            array_len: None,
+            ..self.clone()
+        }
+    }
+
     /// Reconstruct the Rust type syntax from this reference.
     /// E.g. `TypeRef { type: "Widget", ref_kind: Shared, ref_lifetime: Some("a") }` → `&'a Widget`
     /// E.g. `TypeRef { type: "View", type_args: ["a"] }` → `View<'a>`
     pub fn to_rust_type(&self) -> String {
-        let mut s = self.to_rust_type_inner(false);
-        if self.owned {
-            s = format!("Box<{s}>");
-        }
-        if self.optional {
-            s = format!("Option<{s}>");
-        }
-        s
-    }
-
-    fn to_rust_type_inner(&self, use_static: bool) -> String {
-        let mut s = String::new();
-
-        // Reference prefix
-        match self.ref_kind {
-            RefKind::None => {}
-            RefKind::Shared => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-            }
-            RefKind::Mut => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-                s.push_str("mut ");
-            }
-        }
-
-        // Type name
-        s.push_str(&self.type_name);
-
-        // Generic lifetime args
-        if !self.type_args.is_empty() {
-            s.push('<');
-            for (i, arg) in self.type_args.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                if use_static {
-                    s.push_str("'static");
-                } else {
-                    s.push('\'');
-                    s.push_str(arg);
-                }
-            }
-            s.push('>');
-        }
-
-        s
+        self.render(false)
     }
 
     /// Reconstruct with lifetimes erased to `'static` (for extern declarations).
     pub fn to_rust_type_static(&self) -> String {
-        let mut s = self.to_rust_type_inner(true);
+        self.render(true)
+    }
+
+    fn render(&self, use_static: bool) -> String {
+        // An array wraps its whole element, `Option` and `Box` included, and a
+        // borrow belongs to the whole array: `&[Option<T>; N]`, never
+        // `Option<&[T; N]>`. That is what `&[T; N]` means and what the C
+        // parameter `T a[N]` decays from.
+        if let Some(len) = self.array_len {
+            let element = self.array_element().render(use_static);
+            return self.with_ref(format!("[{element}; {len}]"), use_static);
+        }
+        let mut s = self.type_name.clone();
+        if !self.type_args.is_empty() {
+            let args: Vec<String> = self
+                .type_args
+                .iter()
+                .map(|arg| {
+                    if use_static {
+                        "'static".to_string()
+                    } else {
+                        format!("'{arg}")
+                    }
+                })
+                .collect();
+            s = format!("{s}<{}>", args.join(", "));
+        }
+        // The borrow is inside `Option` / `Box`: `Option<&T>`.
+        s = self.with_ref(s, use_static);
         if self.owned {
             s = format!("Box<{s}>");
         }
@@ -355,6 +351,23 @@ impl TypeRef {
             s = format!("Option<{s}>");
         }
         s
+    }
+
+    /// Prefix `ty` with this reference's borrow, if any.
+    fn with_ref(&self, ty: String, use_static: bool) -> String {
+        let lifetime = if use_static {
+            "'static ".to_string()
+        } else {
+            self.ref_lifetime
+                .as_ref()
+                .map(|lt| format!("'{lt} "))
+                .unwrap_or_default()
+        };
+        match self.ref_kind {
+            RefKind::None => ty,
+            RefKind::Shared => format!("&{lifetime}{ty}"),
+            RefKind::Mut => format!("&{lifetime}mut {ty}"),
+        }
     }
 
     /// Convert an owned type to its borrowed equivalent.
@@ -380,6 +393,14 @@ pub struct ValueStruct {
     pub name: String,
     /// Library-prefixed C typedef name.
     pub c_name: String,
+    /// Lifetime parameters in declaration order.
+    ///
+    /// A value struct may borrow: `struct Planes<'a> { fds: [BorrowedFd<'a>; 4] }`
+    /// is a plain `#[repr(C)]` layout, because `BorrowedFd` is
+    /// `#[repr(transparent)]` over `RawFd`. The borrow is a contract on the
+    /// caller, not a wire representation: C sees an `int32_t fds[4]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifetime_params: Vec<String>,
     /// Fields in source declaration order.
     pub fields: Vec<ValueField>,
     /// Conditional compilation predicate gating this type. `None` = unconditional.
@@ -558,6 +579,19 @@ pub enum ParamType {
         /// Lifetime on the reference, not on the callback value or trait.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_lifetime: Option<String>,
+    },
+    /// Fixed-size array — one Rust `[T; N]`, `&[T; N]` or `&mut [T; N]` param,
+    /// one C param.
+    ///
+    /// The C parameter is declared `T name[N]`, which decays to a plain
+    /// `T*` at the ABI. `element.array_len` is `N` and `element.ref_kind` is the
+    /// access: `None` for an owned array, whose elements are converted one by
+    /// one and move to the callee, `Shared` / `Mut` for a borrowed one,
+    /// reinterpreted in place. Both the declarator and the Rust spelling come
+    /// from `element`.
+    FixedArray {
+        /// The element, carrying the array's length and access.
+        element: TypeRef,
     },
 }
 
@@ -1033,11 +1067,19 @@ impl Library {
     /// Panics if the type is not in the registry or if the alias chain
     /// exceeds 16 hops (indicates a cycle).
     pub fn c_type_of(&self, name: &str) -> &str {
+        Self::c_type_of_entry(&self.type_registry, name)
+    }
+
+    /// [`c_type_of`](Self::c_type_of) against a bare registry, so callers that
+    /// are still building the library can resolve a C type.
+    pub fn c_type_of_entry<'a>(
+        type_registry: &'a BTreeMap<String, TypeEntry>,
+        name: &str,
+    ) -> &'a str {
         const MAX_DEPTH: usize = 16;
         let mut current = name;
         for _ in 0..MAX_DEPTH {
-            let entry = self
-                .type_registry
+            let entry = type_registry
                 .get(current)
                 .unwrap_or_else(|| panic!("type `{current}` not found in type_registry"));
             match &entry.kind {
@@ -1076,6 +1118,11 @@ impl Library {
     /// Resolve the C type at a usage site. References to value structs become
     /// typed pointers to the `#[repr(C)]` layout. Mutable foreign handles
     /// use writable slots so the callee can replace the owning wrapper.
+    ///
+    /// A fixed-size array resolves to its element type, which is what an
+    /// array lowers to at the ABI: a C parameter `T a[N]` is a `T*`, and a
+    /// field's `[N]` suffix is added by the header generator, which knows the
+    /// declarator name.
     pub fn c_type_of_ref(&self, type_ref: &TypeRef) -> String {
         let base = self.c_type_of(&type_ref.type_name);
         if type_ref.ref_kind == RefKind::Mut
@@ -1100,6 +1147,48 @@ impl Library {
         }
     }
 
+    /// A value-struct field declarator: `T name` or `T name[N]`.
+    ///
+    /// A field cannot be a reference, so the only modifier it can carry is a
+    /// fixed array length, and C puts that on the declarator rather than on the
+    /// type.
+    pub fn c_field_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        let base = self.c_type_of_ref(type_ref);
+        match type_ref.array_len {
+            Some(len) => format!("{base} {name}[{len}]"),
+            None => format!("{base} {name}"),
+        }
+    }
+
+    /// A parameter declarator: `T name`, or `T name[N]` for a fixed-size array.
+    ///
+    /// `T name[N]` and `T* name` are the same ABI; the length documents how
+    /// many elements the callee reads. C99's `[static N]` would also let the
+    /// compiler check it, but MSVC and C++ reject that spelling.
+    pub fn c_param_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        match type_ref.array_len {
+            Some(len) => {
+                // The element crosses by value, so the array is spelled from
+                // the element alone. Only a mutable borrow lets the callee
+                // write the caller's array; otherwise `const` qualifies the
+                // element itself, so the parameter decays to a pointer to
+                // constant elements: `const int x[N]`, but `void* const x[N]`
+                // for a pointer element.
+                let element = type_ref.array_element();
+                let base = self.c_type_of_ref(&element);
+                let base = match type_ref.ref_kind {
+                    RefKind::Mut => base,
+                    RefKind::None | RefKind::Shared if base.ends_with('*') => {
+                        format!("{base} const")
+                    }
+                    RefKind::None | RefKind::Shared => format!("const {base}"),
+                };
+                format!("{base} {name}[{len}]")
+            }
+            None => format!("{} {name}", self.c_type_of_ref(type_ref)),
+        }
+    }
+
     /// Collect all type names referenced by methods, params, returns, errors,
     /// enums, and aliases in this library. Used to prune unreferenced types.
     pub fn referenced_types(&self) -> std::collections::HashSet<&str> {
@@ -1115,6 +1204,9 @@ impl Library {
                         refs.insert(&tr.type_name);
                     }
                     ParamType::Slice { element, .. } => {
+                        refs.insert(&element.type_name);
+                    }
+                    ParamType::FixedArray { element, .. } => {
                         refs.insert(&element.type_name);
                     }
                     ParamType::ImplTrait { trait_name, .. } => {
@@ -1352,6 +1444,7 @@ mod lifetime_tests {
             type_args: vec![],
             optional: false,
             owned: false,
+            array_len: None,
         };
 
         // Only the type blessed as bytes has a writable C typedef next to it.

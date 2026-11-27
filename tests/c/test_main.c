@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -48,6 +49,105 @@ void value_struct_inline_and_by_pointer(void) {
     assert(ft_event_payload_code(&event) == 0);
     ft_event_bump_payload_code(&event);
     assert(ft_event_payload_code(&event) == 1);
+}
+
+/* Fixed-size array fields: the header spells them `int32_t values[2]`, and the
+ * struct's size and layout must match the Rust definition byte for byte. */
+void value_struct_array_fields(void) {
+    FtArrayBundle bundle = ft_array_bundle_make(10, 20);
+    assert(bundle.values[0] == 10);
+    assert(bundle.values[1] == 20);
+    assert(bundle.tag == 7);
+    assert(bundle.name[0] == 1 && bundle.name[1] == 2 && bundle.name[2] == 3);
+
+    /* 2 * int32 (8) + u8 (1) + 3 * u8 (3), rounded up to the int32 alignment. */
+    assert(sizeof(FtArrayBundle) == 12);
+    assert(_Alignof(FtArrayBundle) == 4);
+    assert(sizeof(FtPayloadPair) == 20);
+
+    assert(ft_array_bundle_sum(bundle) == 37);
+
+    /* An array of nested value structs. */
+    FtPayloadPair pair = ft_payload_pair_make(5, 9);
+    assert(pair.count == 2);
+    assert(pair.payloads[0].code == 5);
+    assert(pair.payloads[1].code == 9);
+    assert(pair.payloads[1].weight == 2.0f);
+    assert(ft_payload_pair_sum(&pair) == 16);
+}
+
+/* A lifetime-bearing value struct with an array of borrowed fds. The lifetime
+ * is the caller's borrow contract; C sees `int fds[4]`. */
+#ifndef _WIN32
+void value_struct_lifetime_array_of_fds(void) {
+    FtBorrowedFdBundle bundle = ft_borrowed_fd_bundle_make();
+    assert(bundle.count == 2);
+    assert(bundle.fds[0] == STDIN_FILENO);
+    assert(bundle.fds[1] == STDOUT_FILENO);
+    assert(bundle.fds[2] == STDIN_FILENO);
+    assert(bundle.fds[3] == STDOUT_FILENO);
+    assert(ft_borrowed_fd_bundle_first(&bundle) == STDIN_FILENO);
+
+    /* 4 * int + u32, no padding needed. */
+    assert(sizeof(FtBorrowedFdBundle) == 20);
+}
+#endif
+
+/* A slice of value structs is pointer plus length, exactly like a primitive
+ * slice: the elements cross by value, so nothing is converted per element. */
+void value_struct_slice(void) {
+    FtInputEvent events[2] = {
+        ft_event_make(FT_LOG_LEVEL_WARN, 11),
+        ft_event_make(FT_LOG_LEVEL_INFO, 31),
+    };
+    assert(ft_slider_event_sequence_sum(&events[0], 2) == 42);
+    assert(ft_slider_event_sequence_sum(&events[0], 0) == 0);
+
+    FtEventPayload payloads[2] = {{5, 1.0f}, {9, 2.0f}};
+    assert(ft_slider_payload_code_sum(&payloads[0], 2) == 14);
+}
+
+/* An enum or bitflags slice crosses as its integer representation. */
+void value_slice_of_enums_and_bitflags(void) {
+    const uint32_t levels[3] = { FT_LOG_LEVEL_OFF, FT_LOG_LEVEL_WARN, FT_LOG_LEVEL_TRACE };
+    assert(ft_count_enabled_levels(levels, 3) == 2);
+    assert(ft_count_enabled_levels(NULL, 0) == 0);
+    const uint32_t flags[2] = { FT_PERMISSIONS_READ, FT_PERMISSIONS_WRITE | FT_PERMISSIONS_DELETE };
+    assert(ft_union_permissions(flags, 2)
+           == (FT_PERMISSIONS_READ | FT_PERMISSIONS_WRITE | FT_PERMISSIONS_DELETE));
+}
+
+static uint32_t test_take_levels(void* self_data, const uint32_t* levels, size_t levels_len) {
+    (void)self_data;
+    uint32_t sum = 0;
+    for (size_t i = 0; i < levels_len; i++) {
+        sum += levels[i];
+    }
+    return sum;
+}
+
+static const FtLevelSinkVtable g_level_sink_vtable = FT_VTABLE(FtLevelSinkVtable,
+    .take_levels = test_take_levels,
+);
+
+/* The library lowers a value slice it received back to C for a callback. */
+void value_slice_reaches_a_c_callback(void) {
+    FtLevelSink sink = ft_vtable_handle_new(FT_LEVEL_SINK_TYPE_TAG, &g_level_sink_vtable, NULL);
+    const uint32_t levels[2] = { FT_LOG_LEVEL_WARN, FT_LOG_LEVEL_TRACE };
+    assert(ft_feed_levels(sink, levels, 2) == FT_LOG_LEVEL_WARN + FT_LOG_LEVEL_TRACE);
+}
+
+/* A borrowed fixed-size array parameter decays to a pointer in C, so a plain
+ * array argument is what the declaration `const int32_t values[2]`
+ * expects. */
+void fixed_array_parameter(void) {
+    int32_t values[2] = {3, 4};
+    assert(ft_array_sum_fixed(&values[0]) == 7);
+
+    int32_t mutable_values[2] = {1, 1};
+    ft_array_double_fixed(&mutable_values[0]);
+    assert(mutable_values[0] == 2);
+    assert(mutable_values[1] == 2);
 }
 
 void value_struct_result_return(void) {
@@ -1047,6 +1147,209 @@ void self_from_ref_receiver_is_new_handle(void) {
 }
 
 /* ===================================================================== */
+/* Fixed-size array params                                               */
+/* ===================================================================== */
+
+void array_param_scalars(void) {
+    const uint32_t values[3] = { 1, 2, 39 };
+    assert(ft_sum_triple(values) == 42);
+    const uint32_t pair[2] = { 3, 4 };
+    assert(ft_sum_captured_elements(pair) == 7);
+    assert(ft_sum_captured_array(pair) == 7);
+}
+
+#ifndef _WIN32
+/* A pipe whose read end reports EOF once every copy of the write end is
+ * closed: handing the write end to the library and then seeing EOF proves
+ * the library took ownership and closed it. */
+typedef struct {
+    int read_fd;
+    int write_fd;
+} FdProbe;
+
+static FdProbe fd_probe_new(void) {
+    int ends[2];
+    int r = pipe(ends);
+    assert(r == 0);
+    r = fcntl(ends[0], F_SETFL, fcntl(ends[0], F_GETFL) | O_NONBLOCK);
+    assert(r == 0);
+    (void)r;
+    FdProbe probe = { ends[0], ends[1] };
+    return probe;
+}
+
+/* Reads EOF (0) once closed, fails with EAGAIN while a write end is open. */
+static int fd_probe_closed(FdProbe probe) {
+    char byte;
+    return read(probe.read_fd, &byte, 1) == 0;
+}
+
+void array_param_moves_owned_fds(void) {
+    FtWidget w = ft_widget_new();
+    FdProbe a = fd_probe_new();
+    FdProbe b = fd_probe_new();
+    const int fds[4] = { a.write_fd, -1, b.write_fd, -1 };
+    uint32_t planes = 0;
+    FtResult r = ft_widget_count_planes(w, fds, &planes, NULL);
+    assert(r == FT_RESULT_SUCCESS);
+    assert(planes == 2);
+    assert(fd_probe_closed(a));
+    assert(fd_probe_closed(b));
+    close(a.read_fd);
+    close(b.read_fd);
+    ft_widget_destroy(w);
+}
+
+void array_param_moves_owned_fds_on_error(void) {
+    FtWidget w = ft_widget_new();
+    FdProbe a = fd_probe_new();
+    /* Plane 0 is missing, so the call fails, yet it still owns plane 1. */
+    const int fds[4] = { -1, a.write_fd, -1, -1 };
+    uint32_t planes = 99;
+    FtResult r = ft_widget_count_planes(w, fds, &planes, NULL);
+    assert(r == FT_ERROR_TEST_INVALID_INPUT);
+    assert(planes == 99);
+    assert(fd_probe_closed(a));
+    close(a.read_fd);
+    ft_widget_destroy(w);
+}
+
+void array_param_trait_dispatch(void) {
+    FtWidget w = ft_widget_new();
+    int32_t before = ft_widget_get_count(w);
+    FdProbe a = fd_probe_new();
+    const int fds[2] = { -1, a.write_fd };
+    uint32_t received = 0;
+    FtResult r = ft_fd_sink_accept(w, fds, &received, NULL);
+    assert(r == FT_RESULT_SUCCESS);
+    assert(received == 1);
+    assert(ft_widget_get_count(w) == before + 1);
+    assert(fd_probe_closed(a));
+    const int none[2] = { -1, -1 };
+    r = ft_fd_sink_accept(w, none, &received, NULL);
+    assert(r == FT_ERROR_TEST_INVALID_INPUT);
+    close(a.read_fd);
+    ft_widget_destroy(w);
+}
+
+/* A C implementation owns the fds it receives. This one keeps them, so the
+ * test can tell the library handed them over without closing them. */
+typedef struct {
+    int fds[2];
+    int count;
+} KeptFds;
+
+static FtResult keep_fd_sink_accept(void* self_data, const int fds[2], uint32_t* result,
+                                    FtError* err_out) {
+    (void)err_out;
+    KeptFds* kept = self_data;
+    uint32_t received = 0;
+    for (int i = 0; i < 2; i++) {
+        if (fds[i] >= 0) {
+            kept->fds[kept->count++] = fds[i];
+            received++;
+        }
+    }
+    *result = received;
+    return FT_RESULT_SUCCESS;
+}
+
+static const FtFdSinkVtable g_keep_fd_sink_vtable = FT_VTABLE(FtFdSinkVtable,
+    .accept = keep_fd_sink_accept,
+);
+
+/* Only the receiver closes: the fds survive the call while the C callback
+ * holds them, and close when it closes them. */
+void array_param_vtable_callback(void) {
+    KeptFds kept = { { -1, -1 }, 0 };
+    FtFdSink sink = ft_vtable_handle_new(FT_FD_SINK_TYPE_TAG, &g_keep_fd_sink_vtable, &kept);
+    FdProbe a = fd_probe_new();
+    FdProbe b = fd_probe_new();
+    const int fds[2] = { a.write_fd, b.write_fd };
+    uint32_t received = 0;
+    /* Consumes the sink handle. */
+    FtResult r = ft_feed_fd_sink(sink, fds, &received, NULL);
+    assert(r == FT_RESULT_SUCCESS);
+    assert(received == 2);
+    assert(kept.count == 2);
+    assert(kept.fds[0] == a.write_fd);
+    assert(kept.fds[1] == b.write_fd);
+    assert(!fd_probe_closed(a));
+    assert(!fd_probe_closed(b));
+    close(kept.fds[0]);
+    close(kept.fds[1]);
+    assert(fd_probe_closed(a));
+    assert(fd_probe_closed(b));
+    close(a.read_fd);
+    close(b.read_fd);
+}
+
+static int32_t c_sum_shared(void* self_data, const int32_t values[2]) {
+    (void)self_data;
+    return values[0] + values[1];
+}
+
+static void c_double_mut(void* self_data, int32_t values[2]) {
+    (void)self_data;
+    values[0] *= 2;
+    values[1] *= 2;
+}
+
+static int32_t c_first_fd(void* self_data, const int fds[2]) {
+    (void)self_data;
+    return fds[0];
+}
+
+static uint32_t c_count_fds(void* self_data, const int* fds, size_t fds_len) {
+    (void)self_data;
+    (void)fds;
+    return (uint32_t)fds_len;
+}
+
+static const FtArraySinkVtable g_array_sink_vtable = FT_VTABLE(FtArraySinkVtable,
+    .sum_shared = c_sum_shared,
+    .double_mut = c_double_mut,
+    .first_fd = c_first_fd,
+    .count_fds = c_count_fds,
+);
+
+/* The library lowers borrowed arrays and a slice of borrowed fds to C
+ * callback slots, and reads back what a mutable array slot wrote. */
+void array_params_reach_a_c_callback(void) {
+    FtArraySink sink = ft_vtable_handle_new(FT_ARRAY_SINK_TYPE_TAG, &g_array_sink_vtable, NULL);
+    assert(ft_drive_array_sink(sink) == 3 + 14 + STDIN_FILENO + 2);
+}
+
+/* Arrays of a lifetime-bearing value struct, in every access mode. */
+void array_params_of_lifetime_bearing_value_structs(void) {
+    FtBorrowedFdBundle bundle = ft_borrowed_fd_bundle_make();
+    FtBorrowedFdBundle bundles[2] = { bundle, bundle };
+    assert(ft_borrowed_fd_bundle_array_total(bundles) == 4);
+    assert(ft_borrowed_fd_bundle_array_take(bundles) == 4);
+    ft_borrowed_fd_bundle_array_bump(bundles);
+    assert(bundles[0].count == 3);
+    assert(bundles[1].count == 3);
+}
+
+/* Only the receiver closes: the fds survive the call while the library holds
+ * them, and close when the library drops them. */
+void array_param_library_keeps_owned_fds(void) {
+    FtFdKeeper keeper = ft_fd_keeper_new();
+    FdProbe a = fd_probe_new();
+    FdProbe b = fd_probe_new();
+    const int fds[4] = { a.write_fd, -1, b.write_fd, -1 };
+    assert(ft_fd_keeper_adopt(keeper, fds) == 2);
+    assert(!fd_probe_closed(a));
+    assert(!fd_probe_closed(b));
+    ft_fd_keeper_destroy(keeper);
+    assert(fd_probe_closed(a));
+    assert(fd_probe_closed(b));
+    close(a.read_fd);
+    close(b.read_fd);
+}
+#endif
+
+/* ===================================================================== */
 /* Destroy                                                               */
 /* ===================================================================== */
 
@@ -1347,8 +1650,28 @@ int main(int argc, char** argv) {
     RUN_TEST(method_returning_result_optional_fd_err);
     #endif
 
+    printf("\n[array params]\n");
+    RUN_TEST(array_param_scalars);
+    #ifndef _WIN32
+    RUN_TEST(array_param_moves_owned_fds);
+    RUN_TEST(array_param_moves_owned_fds_on_error);
+    RUN_TEST(array_param_trait_dispatch);
+    RUN_TEST(array_param_vtable_callback);
+    RUN_TEST(array_param_library_keeps_owned_fds);
+    RUN_TEST(array_params_reach_a_c_callback);
+    RUN_TEST(array_params_of_lifetime_bearing_value_structs);
+    #endif
+
     printf("\n[value structs]\n");
     RUN_TEST(value_struct_inline_and_by_pointer);
+    RUN_TEST(value_struct_array_fields);
+    RUN_TEST(fixed_array_parameter);
+    RUN_TEST(value_struct_slice);
+    RUN_TEST(value_slice_of_enums_and_bitflags);
+    RUN_TEST(value_slice_reaches_a_c_callback);
+    #ifndef _WIN32
+    RUN_TEST(value_struct_lifetime_array_of_fds);
+    #endif
     RUN_TEST(value_struct_inline_field_of_struct);
     RUN_TEST(value_struct_result_return);
     RUN_TEST(value_struct_optional_return);

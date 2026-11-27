@@ -204,9 +204,8 @@ fn emit_value_structs(out: &mut String, lib: &Library, assumptions: &cfg::Assump
             out.push_str("typedef struct {\n");
             for field in &value.fields {
                 out.push_str(&format!(
-                    "    {} {};\n",
-                    lib.c_type_of_ref(&field.type_ref),
-                    field.name
+                    "    {};\n",
+                    lib.c_field_declarator(&field.type_ref, &field.name)
                 ));
             }
             out.push_str(&format!("}} {};\n\n", value.c_name));
@@ -783,6 +782,11 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                 for cp in c_params {
                     out.push(format!("{} {}", cp.c_type, cp.name));
                 }
+            }
+            // `T name[N]`: an array declarator, which decays to the same
+            // element pointer the bridge's extern signature names.
+            ParamType::FixedArray { element } => {
+                out.push(lib.c_param_declarator(element, &p.name));
             }
             ParamType::ImplTrait {
                 trait_name,

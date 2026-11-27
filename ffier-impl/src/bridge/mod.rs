@@ -9,11 +9,9 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable,
-    MetaMethod, MetaParamKind, MetaTraitImpl, MetaValueStruct, cfg_predicate_attr, peek_meta_field,
-    peek_meta_tag,
+    MetaError, MetaExportable, MetaFreeFunction, MetaImplementable, MetaMethod, MetaParamKind,
+    MetaTraitImpl, MetaValueStruct, cfg_predicate_attr, peek_meta_field, peek_meta_tag,
 };
-use crate::types::PRIMITIVES;
 
 mod builtins;
 mod dispatch;
@@ -447,59 +445,44 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         }
     }
 
-    // Pass 1.5: Validate value-struct fields. Field types must already have a
-    // stable C representation: scalars, exported enums, exported bitflags, or
-    // other exported value structs. Anything else is a compile error, since the
-    // Rust definition is used as the C layout directly.
-    {
-        let value_names = &value_types;
-        let enum_names: HashSet<String> = enum_constants
-            .iter()
-            .filter_map(|item| syn::parse2::<MetaEnum>(item.clone()).ok())
-            .map(|meta| meta.name.to_string())
-            .collect();
-        let bitflags_names: HashSet<String> = bitflags_constants
-            .iter()
-            .filter_map(|item| syn::parse2::<MetaBitflags>(item.clone()).ok())
-            .map(|meta| meta.name.to_string())
-            .collect();
-        for item in &value_structs {
-            let meta: MetaValueStruct = match syn::parse2(item.clone()) {
-                Ok(meta) => meta,
+    // A value-struct field is stored in the struct's own bytes, so it must be
+    // a value. A reference is a pointer, which the struct's layout would record
+    // as the pointee's bytes unless rejected here.
+    //
+    // What kind of value is a field is settled by the type system rather than by
+    // matching names: every field type must implement `FfiTransparent`, which the
+    // generated conversion impls assert against the field's actual type. A
+    // spelling check would be weaker (a shadowing `type RawFd = NonZeroI32` would
+    // pass) and redundant. Slice and array elements need no pass here for the
+    // same reason: their conversions require `FfiTransparent` too.
+    for item in &value_structs {
+        let meta: MetaValueStruct = match syn::parse2(item.clone()) {
+            Ok(meta) => meta,
+            Err(error) => return error.to_compile_error(),
+        };
+        for field in &meta.fields {
+            let ty: syn::Type = match syn::parse2(field.rust_type.clone()) {
+                Ok(ty) => ty,
                 Err(error) => return error.to_compile_error(),
             };
-            for field in &meta.fields {
-                let ty: syn::Type = match syn::parse2(field.rust_type.clone()) {
-                    Ok(ty) => ty,
-                    Err(error) => return error.to_compile_error(),
-                };
-                let type_name = match &ty {
-                    syn::Type::Path(path) => path
-                        .path
-                        .segments
-                        .last()
-                        .map(|segment| segment.ident.to_string())
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                };
-                let supported = PRIMITIVES.contains(&type_name.as_str())
-                    || enum_names.contains(&type_name)
-                    || bitflags_names.contains(&type_name)
-                    || value_names.contains(&type_name);
-                if !supported {
-                    let struct_name = meta.name.to_string();
-                    let field_name = field.name.to_string();
-                    let msg = format!(
-                        "ffier value struct `{struct_name}` field `{field_name}` has unsupported \
-                         type `{type_name}`; expected an FFI scalar or a registered enum, \
-                         bitflags, or value struct"
-                    );
-                    return quote! { compile_error!(#msg); };
-                }
-                if let Some(assertion) = type_checks.field(field) {
-                    let cfg = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-                    type_assertions.push(quote! { #cfg #assertion });
-                }
+            // `[T; N]` is a value; its element must be one too.
+            let value_ty = match crate::types::array_parts(&ty) {
+                Some((elem, _)) => elem,
+                None => &ty,
+            };
+            if matches!(value_ty, syn::Type::Reference(_)) {
+                let struct_name = meta.name.to_string();
+                let field_name = field.name.to_string();
+                let msg = format!(
+                    "ffier value struct `{struct_name}` field `{field_name}` is a \
+                     reference; a field is stored inline, so it must be a value. \
+                     Use an owning type, or a borrow type such as `BorrowedFd`"
+                );
+                return quote! { compile_error!(#msg); };
+            }
+            if let Some(assertion) = type_checks.field(field) {
+                let cfg = cfg_predicate_attr(meta.cfg_predicate.as_ref());
+                type_assertions.push(quote! { #cfg #assertion });
             }
         }
     }

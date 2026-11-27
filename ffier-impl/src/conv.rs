@@ -15,7 +15,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use crate::c_abi::{foreign_reference, token_for};
-use crate::meta::{MetaParam, MetaParamKind, MetaTypePair};
+use crate::meta::{ArrayAccess, MetaParam, MetaParamKind, MetaTypePair};
 use crate::return_shape::is_borrowed_handle;
 
 /// Lift a value through the conversion impl selected by `tok`.
@@ -173,12 +173,66 @@ pub(crate) fn lift_param(
                 exprs: vec![quote! { &#binding }],
             }
         }
-        MetaParamKind::ValueSlice(_) => {
+        // `&[T]` of a value: the C array *is* the slice, when each element's
+        // Rust bytes are its C bytes. `FfiTransparent` is what establishes
+        // that, so an element whose C representation differs only in type (an
+        // enum over `u32`) is reinterpreted, and a type whose layout differs (a
+        // handle behind a pointer) fails to compile.
+        MetaParamKind::ValueSlice(tp) => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
             let slice = lift_slice();
             let binding = format_ident!("__{id}_slice");
+            let c_slice = format_ident!("__{id}_c_slice");
             Converted {
-                pre: vec![quote! { let #binding = #slice; }],
+                pre: vec![quote! {
+                    let #c_slice = #slice;
+                    let #binding: &[#elem] = unsafe { ffier::ffier_slice_rust::<#tok, #elem>(#c_slice) };
+                }],
                 exprs: vec![quote! { #binding }],
+            }
+        }
+        // An array arrives as an element pointer. A borrowed one is
+        // reconstituted in place at the compile-time length; an owned one is
+        // read and converted element by element before anything else runs, so
+        // the callee owns every element whatever the call returns.
+        MetaParamKind::FixedArray {
+            pair: tp,
+            access,
+            len,
+            // The borrow's lifetime is only needed by the schema, which records
+            // it for the client. The bridge takes it from the callee's own
+            // signature.
+            ref_lifetime: _,
+        } => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
+            // The lifetime comes from the callee's borrow, not from a fixed
+            // `'static`, so an array parameter cannot outlive its caller.
+            match access {
+                ArrayAccess::Owned => {
+                    let binding = format_ident!("__{id}_array");
+                    Converted {
+                        pre: vec![quote! {
+                            let #binding: [#elem; #len] = unsafe {
+                                ffier::ffier_array_from_c::<#tok, #elem, #len>(#id)
+                            };
+                        }],
+                        exprs: vec![quote! { #binding }],
+                    }
+                }
+                ArrayAccess::Shared => Converted {
+                    pre: Vec::new(),
+                    exprs: vec![
+                        quote! { unsafe { ffier::ffier_array_ref::<#tok, #elem, #len>(#id) } },
+                    ],
+                },
+                ArrayAccess::Mut => Converted {
+                    pre: Vec::new(),
+                    exprs: vec![
+                        quote! { unsafe { ffier::ffier_array_ref_mut::<#tok, #elem, #len>(#id) } },
+                    ],
+                },
             }
         }
         MetaParamKind::ImplTrait { .. } => Converted {
@@ -211,11 +265,52 @@ pub(crate) fn lower_arg(
                 exprs: vec![quote! { #binding.as_ptr() }, quote! { #binding.len() }],
             }
         }
-        // Primitives are layout-compatible with their CRepr.
-        MetaParamKind::ValueSlice(_) => Converted {
-            pre: Vec::new(),
-            exprs: vec![quote! { #id.as_ptr() }, quote! { #id.len() }],
-        },
+        // `&[T]` lowers to the element pointer plus its length. The element type
+        // is inferred from the argument: the bridge spells it with `'static`
+        // lifetimes, which a borrowed element (`BorrowedFd<'a>`) does not meet.
+        MetaParamKind::ValueSlice(tp) => {
+            let tok = token_for(tp, local_token);
+            Converted {
+                pre: Vec::new(),
+                exprs: vec![
+                    quote! { ffier::ffier_slice_c::<#tok, _>(#id).as_ptr() },
+                    quote! { #id.len() },
+                ],
+            }
+        }
+        // An array lowers to the element pointer the C parameter decays to. An
+        // owned one is converted first and the C copy kept alive for the call.
+        // As for slices, the element type is inferred from the argument.
+        MetaParamKind::FixedArray {
+            pair: tp,
+            access,
+            len,
+            // The borrow's lifetime is only needed by the schema, which records
+            // it for the client. The bridge takes it from the callee's own
+            // signature.
+            ref_lifetime: _,
+        } => {
+            let tok = token_for(tp, local_token);
+            match access {
+                ArrayAccess::Owned => {
+                    let binding = format_ident!("__{id}_c");
+                    Converted {
+                        pre: vec![quote! {
+                            let #binding = ffier::ffier_array_into_c::<#tok, _, #len>(#id);
+                        }],
+                        exprs: vec![quote! { #binding.as_ptr() }],
+                    }
+                }
+                ArrayAccess::Shared => Converted {
+                    pre: Vec::new(),
+                    exprs: vec![quote! { ffier::ffier_array_ptr::<#tok, _, #len>(#id) }],
+                },
+                ArrayAccess::Mut => Converted {
+                    pre: Vec::new(),
+                    exprs: vec![quote! { ffier::ffier_array_ptr_mut::<#tok, _, #len>(#id) }],
+                },
+            }
+        }
         MetaParamKind::ImplTrait { .. } => Converted {
             pre: Vec::new(),
             exprs: vec![quote! { core::ptr::null_mut() }],
