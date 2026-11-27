@@ -153,7 +153,7 @@ pub(crate) fn c_signature(
                 push(p.name.clone(), quote! { *const ffier::FfierBytes });
                 push(format_ident!("{}_len", p.name), quote! { usize });
             }
-            MetaParamKind::PrimitiveSlice(tp) => {
+            MetaParamKind::ValueSlice(tp) => {
                 let elem = c_repr(&tp.bridge_type, &token_for(tp, local_token));
                 push(p.name.clone(), quote! { *const #elem });
                 push(format_ident!("{}_len", p.name), quote! { usize });
