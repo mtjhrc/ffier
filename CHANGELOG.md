@@ -23,6 +23,10 @@
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
 - A callback may report a payload-free error as its result constant alone.
+- Accept slices of value structs, enums and bitflags.
+- Accept fixed-size arrays as value-struct fields and as parameters, borrowed
+  or owned.
+- Accept lifetime parameters on value structs.
 
 ### Fixed
 

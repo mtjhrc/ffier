@@ -201,11 +201,13 @@ ffier::library_definition!("mylib", library_tag = 1, value Packet);
 ```
 
 Fields may be FFI scalars (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`, `bool`,
-`f32`, `f64`), exported enums, exported bitflags, or other value structs used
-inline. Nested structs are supported; pointers to structs *inside* a struct are
-not. References, lifetimes, generics, `Option` fields, packed or aligned
-layouts, empty structs, private fields, raw identifiers, and field-level `cfg`
-are rejected at compile time. A missing `Copy` derive is also rejected: the
+`f32`, `f64`), exported enums, exported bitflags, borrow types such as
+`BorrowedFd<'a>`, other value structs used inline, or fixed-size arrays of any
+of these. A struct may declare lifetime parameters for its borrow-type fields.
+Pointers to structs *inside* a struct are not supported. References, type or
+const generics, `Option` fields, packed or aligned layouts, empty structs,
+private fields, raw identifiers, and field-level `cfg` are rejected at compile
+time. A missing `Copy` derive is also rejected: the
 by-value ABI treats the struct as plain data, so it must not have drop glue.
 Exported enums must use `#[repr(uN)]`/`#[repr(iN)]`.
 
@@ -264,8 +266,10 @@ anything else. Validation may be added in a later version.
   explicitly declared, compiler-verified lifetime variance. Trait default
   helpers preserve receiver mutability and the receiver tie of elided output
   lifetimes.
-- `&[&str]` and primitive slice parameters (`&[u8]`, `&[i32]`, ...). Slices
-  of handles are rejected at compile time.
+- `&[&str]` and value slice parameters (`&[u8]`, `&[i32]`, `&[ValueStruct]`,
+  ...). Slices of handles are rejected at compile time.
+- Fixed-size arrays as value-struct fields and as `&[T; N]`, `&mut [T; N]` or
+  `[T; N]` parameters; `[Option<OwnedFd>; 4]` moves up to four fds to the callee
 - File descriptor passing (`OwnedFd`, `BorrowedFd`)
 - `#[ffier(skip)]` marks a Rust-only method on a `no_vtable` callback trait:
   it needs no vtable slot index and keeps its native signature and default

@@ -134,8 +134,67 @@ pub fn bump_payload(sample: Option<&mut Packet>) {
 void mylib_bump_payload(MylibPacket* sample); /* NULL is fine */
 ```
 
-Optional value *parameters* by value (`Option<T>`) and value-struct slices are
-not supported.
+Optional value *parameters* by value (`Option<T>`) are not supported.
+
+## Slices and arrays
+
+A value struct's Rust layout is its C layout, so an element crosses by value in
+a C array. The same holds for scalars, enums, bitflags, and borrow types that
+are `#[repr(transparent)]` over their C form, such as `BorrowedFd`:
+
+| Rust | C |
+| --- | --- |
+| `&[T]` | `const T* x, size_t x_len` |
+| `&[T; N]` | `const T x[N]` |
+| `&mut [T; N]` | `T x[N]` |
+| `[T; N]` | `const T x[N]` |
+| field `[T; N]` | `T field[N]` |
+
+A slice, a borrowed array, and a field are reinterpreted in place: nothing is
+converted per element. An enum element must therefore hold a declared
+discriminant.
+
+An array taken by value is converted element by element instead, so `T` only
+needs a C representation, and an owning element moves to the callee:
+`[Option<OwnedFd>; 4]` is `const int fds[4]` with `-1` for none, and the
+callee owns every fd passed, whether it succeeds or fails. The caller's array is
+only read during the call.
+
+`T x[N]` decays to `T*`, the same ABI as a plain pointer; the callee reads
+exactly `N` elements, so a shorter array is undefined behaviour. (C99's
+`[static N]` would let the compiler check that, but MSVC and C++ reject it.) A
+null array aborts.
+
+Slices and arrays of handles stay rejected: a borrow per element cannot be
+represented, and C cannot own the pointees of `&[T]` of a handle.
+
+An array cannot be returned, since C cannot return one. Wrap it in a value
+struct and return that.
+
+## Lifetimes
+
+A value struct may declare lifetime parameters, which lets it borrow:
+
+```rust
+#[ffier::export]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Planes<'a> {
+    pub fds: [BorrowedFd<'a>; 4],
+    pub count: u32,
+}
+```
+
+```c
+typedef struct {
+    int fds[4];
+    uint32_t count;
+} MylibPlanes;
+```
+
+The lifetime is the caller's borrow contract, not a wire representation: C sees
+the same bytes for every `'a`. A field cannot be a reference (`&'a u32`), since
+only a `#[repr(transparent)]` borrow type has a layout identical to its C form.
 
 ## Caller contract
 
