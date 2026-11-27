@@ -342,7 +342,7 @@ pub enum MetaParamKind {
     /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
     /// expands to two C params (pointer to element array + length).
     /// The `MetaTypePair` contains the element type (T, not &[T]).
-    PrimitiveSlice(MetaTypePair),
+    ValueSlice(MetaTypePair),
     /// `impl Trait` parameter — the generator resolves concrete dispatch
     /// types from the trait map built from `@trait_impl`/`@implementable` metadata entries.
     ImplTrait {
@@ -1032,10 +1032,10 @@ impl syn::parse::Parse for MetaParam {
                 parse_comma(input)?;
                 MetaParamKind::StrSlice
             }
-            "primitive_slice" => {
+            "value_slice" => {
                 parse_comma(input)?;
                 let types = parse_type_pair(input)?;
-                MetaParamKind::PrimitiveSlice(types)
+                MetaParamKind::ValueSlice(types)
             }
             "impl_trait" => {
                 parse_comma(input)?;

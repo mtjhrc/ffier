@@ -351,7 +351,7 @@ fn convert_param(
                 &str_c,
             )
         }
-        MetaParamKind::PrimitiveSlice(tp) => {
+        MetaParamKind::ValueSlice(tp) => {
             // &[T] where T is a primitive → pointer to T array + length.
             let elem_ref = r.type_ref_from_tokens(&tp.rust_type)?;
             let entry = type_registry.get(&elem_ref.type_name).unwrap_or_else(|| {
