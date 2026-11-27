@@ -134,8 +134,61 @@ pub fn bump_payload(sample: Option<&mut Packet>) {
 void mylib_bump_payload(MylibPacket* sample); /* NULL is fine */
 ```
 
-Optional value *parameters* by value (`Option<T>`) and value-struct slices are
-not supported.
+Optional value *parameters* by value (`Option<T>`) are not supported.
+
+## Slices and arrays
+
+A value struct's Rust layout is its C layout, so an element crosses by value in
+a C array and nothing is converted per element. That makes three shapes
+available:
+
+| Rust | C |
+| --- | --- |
+| `&[T]` | `const T* x, size_t x_len` |
+| `&[T; N]` | `const T x[static N]` |
+| `&mut [T; N]` | `T x[static N]` |
+| field `[T; N]` | `T field[N]` |
+
+`T` may be a scalar, an enum, bitflags, a value struct, or a borrow type that is
+`#[repr(transparent)]` over its C form, such as `BorrowedFd`.
+
+`T x[static N]` decays to `T*`, the same ABI as a plain pointer. The `static N`
+spelling states the element count the callee reads, so passing a shorter array
+is undefined behaviour rather than a silent over-read.
+
+Slices of handles (`&[&T]`, and `&[T]` where `T` is a handle) stay rejected: a
+borrow per element cannot be represented, and `&[T]` of a handle would need C to
+own pointees it cannot.
+
+An array cannot be returned. C cannot return an array, and Rust passes a bare
+array as an aggregate, so the two spellings disagree. Wrap it in a value struct
+and return that. For the same reason a bare `[T; N]` parameter is rejected: use
+`&[T; N]`.
+
+## Lifetimes
+
+A value struct may declare lifetime parameters, which lets it borrow:
+
+```rust
+#[ffier::export]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Planes<'a> {
+    pub fds: [BorrowedFd<'a>; 4],
+    pub count: u32,
+}
+```
+
+```c
+typedef struct {
+    int fds[4];
+    uint32_t count;
+} MylibPlanes;
+```
+
+The lifetime is the caller's borrow contract, not a wire representation: C sees
+the same bytes for every `'a`. A field cannot be a reference (`&'a u32`), since
+only a `#[repr(transparent)]` borrow type has a layout identical to its C form.
 
 ## Caller contract
 

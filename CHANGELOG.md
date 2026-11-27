@@ -48,6 +48,19 @@
 ### Added
 
 - Add support for `&mut [u8]` in exported methods and callbacks.
+- Accept fixed-size arrays in value structs, and `&[T; N]` / `&mut [T; N]`
+  parameters. A field is `T name[N]` in C and a parameter is
+  `T name[static N]`, which decays to the element pointer the extern declares.
+  Elements are reinterpreted, not converted: the Rust and C layouts must match,
+  which is checked at compile time per instantiation. `[T; N]` by value and
+  array returns stay rejected, since C decays an array argument and cannot
+  return one while Rust passes a bare array as an aggregate.
+- Accept slices of value structs (`&[T]`). The elements cross by value in a C
+  array, the same pointer-plus-length shape as a primitive slice, so no
+  separate path is needed.
+- Accept lifetime parameters on value structs, so a field may hold a
+  `#[repr(transparent)]` borrow type such as `BorrowedFd<'a>`. The lifetime is
+  the caller's borrow contract; C sees the same bytes for every `'a`.
 - Accept `&Path` on every platform.
 - Accept `Option<&Path>`; `None` encodes as `FfierBytes::EMPTY`.
 
