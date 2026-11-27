@@ -9,8 +9,8 @@ use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::contracts::thread_safety_bound;
 use crate::meta::erase_lifetimes;
 use crate::types::{
-    extract_result_types, is_handle_slice, is_str_slice, is_unit_type, primitive_slice_elem,
-    replace_self_type, type_ident_name, unwrap_invisible_group,
+    extract_result_types, is_handle_slice, is_str_slice, is_unit_type, replace_self_type,
+    slice_elem, type_ident_name, unwrap_invisible_group,
 };
 
 /// A bridge/rust type pair. Used for params and return types.
@@ -71,7 +71,7 @@ enum ParamKind {
     StrSlice,
     /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
     /// expands to two C params (pointer to element array + length).
-    PrimitiveSlice,
+    ValueSlice,
     /// `impl Trait` parameter — generator resolves dispatch types from trait map.
     ImplTrait {
         trait_name: String,
@@ -502,7 +502,7 @@ pub(crate) fn parse_method_sig(
                 return Err(handle_slice_error(&pt.ty));
             }
 
-            if (is_str_slice(&param_ty_bridge) || primitive_slice_elem(&param_ty_bridge).is_some())
+            if (is_str_slice(&param_ty_bridge) || slice_elem(&param_ty_bridge).is_some())
                 && let Type::Reference(reference) = &param_ty_rust
                 && let Some(lifetime) = reference
                     .lifetime
@@ -530,7 +530,7 @@ pub(crate) fn parse_method_sig(
                 });
             }
 
-            if let Some(elem_ty) = primitive_slice_elem(&param_ty_bridge) {
+            if let Some(elem_ty) = slice_elem(&param_ty_bridge) {
                 let elem_bridge = ctx.bridge_tokens(elem_ty);
                 let elem_rust = match self_ty {
                     Some(sty) => {
@@ -543,7 +543,7 @@ pub(crate) fn parse_method_sig(
                 };
                 return Ok(ParamInfo {
                     name: pi.ident.clone(),
-                    kind: ParamKind::PrimitiveSlice,
+                    kind: ParamKind::ValueSlice,
                     types: Some(TypePair {
                         bridge: elem_bridge,
                         rust: elem_rust,
@@ -770,7 +770,7 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
         let kind_tokens = match &p.kind {
             ParamKind::Regular => quote! { regular },
             ParamKind::StrSlice => quote! { str_slice },
-            ParamKind::PrimitiveSlice => quote! { primitive_slice },
+            ParamKind::ValueSlice => quote! { value_slice },
             ParamKind::ImplTrait { trait_name, dispatch, ref_kind, trait_lifetime_args, lifetime_bounds, ref_lifetime } => {
                 let dispatch_ident = format_ident!("{dispatch}");
                 let ref_kind_ident = match ref_kind.as_str() {

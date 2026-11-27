@@ -103,7 +103,7 @@ impl TypeChecks {
 
     pub(in crate::bridge) fn method(&self, method: &MetaMethod) -> Option<TokenStream> {
         let params = method.params.iter().filter_map(|param| match &param.kind {
-            MetaParamKind::Regular(tp) | MetaParamKind::PrimitiveSlice(tp) => Some(tp),
+            MetaParamKind::Regular(tp) | MetaParamKind::ValueSlice(tp) => Some(tp),
             _ => None,
         });
         let ret = match &method.ret {
