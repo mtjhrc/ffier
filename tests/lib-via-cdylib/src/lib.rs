@@ -790,6 +790,110 @@ mod tests {
     }
 
     #[test]
+    fn fixed_array_and_value_slice_round_trip() {
+        init();
+
+        // `&[T; N]` lowered to the element pointer, and `&mut` written through.
+        let values = [3, 4];
+        assert_eq!(array_sum_fixed(&values), 7);
+        let mut doubled = [1, 1];
+        array_double_fixed(&mut doubled);
+        assert_eq!(doubled, [2, 2]);
+
+        // Array fields of a value struct, by value both ways.
+        let bundle = array_bundle_make(10, 20);
+        assert_eq!(bundle.values, [10, 20]);
+        assert_eq!(bundle.tag, 7);
+        assert_eq!(bundle.name, [1, 2, 3]);
+        assert_eq!(array_bundle_sum(bundle), 37);
+
+        // A slice of value structs, and a slice element that is itself nested.
+        let events = [
+            event_make(LogLevel::Warn, 11),
+            event_make(LogLevel::Info, 31),
+        ];
+        assert_eq!(slider_event_sequence_sum(&events), 42);
+        let payloads = [
+            EventPayload {
+                code: 5,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: 9,
+                weight: 2.0,
+            },
+        ];
+        assert_eq!(slider_payload_code_sum(&payloads), 14);
+
+        // A slice of a value struct with an array field.
+        let pair = payload_pair_make(5, 9);
+        assert_eq!(pair.count, 2);
+        assert_eq!(payload_pair_sum(&pair), 16);
+    }
+
+    /// The client's copy of a value struct must be the same layout as the
+    /// library's, which is what lets it be passed and returned by value.
+    #[test]
+    fn value_struct_layout_matches_the_library() {
+        init();
+        use std::mem::{align_of, size_of};
+        assert_eq!(size_of::<ArrayBundle>(), 12);
+        assert_eq!(align_of::<ArrayBundle>(), 4);
+        assert_eq!(size_of::<PayloadPair>(), 20);
+    }
+
+    /// A lifetime-bearing value struct, built by the library and read back
+    /// through a borrow the caller owns.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_round_trip() {
+        init();
+        let bundle = borrowed_fd_bundle_make(3, 4);
+        assert_eq!(bundle.count, 2);
+        assert_eq!(borrowed_fd_bundle_first(&bundle), 3);
+
+        // `&[T; N]` of a borrow type, through the generated client.
+        use std::os::fd::BorrowedFd;
+        let fds = unsafe {
+            [
+                BorrowedFd::borrow_raw(7),
+                BorrowedFd::borrow_raw(8),
+                BorrowedFd::borrow_raw(9),
+                BorrowedFd::borrow_raw(10),
+                BorrowedFd::borrow_raw(11),
+                BorrowedFd::borrow_raw(12),
+                BorrowedFd::borrow_raw(13),
+                BorrowedFd::borrow_raw(14),
+                BorrowedFd::borrow_raw(15),
+                BorrowedFd::borrow_raw(16),
+            ]
+        };
+        assert_eq!(fd_first(&fds), 7);
+    }
+
+    /// Every position a lifetime-bearing value struct can appear in, through the
+    /// generated client: by value, by slice, and by mutable borrow. Each one
+    /// needs the lifetime erased at the call, because the extern spells it
+    /// `'static`.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_all_positions() {
+        init();
+        let bundle = borrowed_fd_bundle_make(3, 4);
+        assert_eq!(borrowed_fd_bundle_count(bundle), 2);
+
+        let bundles = [bundle, bundle];
+        assert_eq!(borrowed_fd_bundle_total(&bundles), 4);
+
+        // Distinct lifetimes, so the borrow of `owned` ends with the call and the
+        // value is readable again. `&'a mut T<'a>` would keep it borrowed for
+        // good, which is a Rust borrow rule rather than an ffier one.
+        let mut owned = borrowed_fd_bundle_make(5, 6);
+        borrowed_fd_bundle_bump(&mut owned);
+        assert_eq!(owned.count, 3);
+    }
+
+    #[test]
     fn value_struct_optional_return_round_trip() {
         init();
         let mut source = FixedSource::new();

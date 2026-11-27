@@ -1543,6 +1543,20 @@ pub struct ArrayBundle {
     pub name: [u8; 3],
 }
 
+/// A lifetime-bearing value struct with an array of file descriptors.
+///
+/// `BorrowedFd<'a>` is `#[repr(transparent)]` over `RawFd`, so the array is a
+/// plain `int[4]` in C. The lifetime is the caller's borrow contract, not a
+/// wire representation.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BorrowedFdBundle<'a> {
+    pub fds: [std::os::fd::BorrowedFd<'a>; 4],
+    pub count: u32,
+}
+
 /// An array of a nested value struct, to prove the element need not be scalar.
 #[cfg_attr(feature = "ffi", ffier::export)]
 #[repr(C)]
@@ -1619,6 +1633,60 @@ pub fn event_payload_code(event: &InputEvent) -> u16 {
 /// Mutate a value struct through a mutable pointer.
 pub fn event_bump_payload_code(event: &mut InputEvent) {
     event.payload.code += 1;
+}
+
+/// Read the fd count and the first fd of a lifetime-bearing value struct.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+pub fn borrowed_fd_bundle_first<'a, 'b>(bundle: &'a BorrowedFdBundle<'b>) -> i32 {
+    if bundle.count == 0 {
+        return -1;
+    }
+    use std::os::fd::AsRawFd;
+    bundle.fds[0].as_raw_fd()
+}
+
+/// Build a lifetime-bearing value struct from two raw numbers, borrowing stdin
+/// so the caller-visible lifetime is real.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+pub fn borrowed_fd_bundle_make(first: i32, second: i32) -> BorrowedFdBundle<'static> {
+    use std::os::fd::BorrowedFd;
+    let fd = |raw: i32| unsafe { BorrowedFd::borrow_raw(raw) };
+    BorrowedFdBundle {
+        fds: [fd(first), fd(second), fd(first), fd(second)],
+        count: 2,
+    }
+}
+
+/// Take a lifetime-bearing value struct by value. The extern names it `'static`,
+/// so the client erases the lifetime at the call.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+pub fn borrowed_fd_bundle_count(bundle: BorrowedFdBundle<'_>) -> u32 {
+    bundle.count
+}
+
+/// Take a slice of lifetime-bearing value structs.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+pub fn borrowed_fd_bundle_total(bundles: &[BorrowedFdBundle<'_>]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Edit a lifetime-bearing value struct through a mutable borrow.
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+pub fn borrowed_fd_bundle_bump<'a, 'b>(bundle: &'a mut BorrowedFdBundle<'b>) {
+    bundle.count += 1;
+}
+
+#[cfg(all(feature = "ffi", unix))]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+/// Read the first fd of a borrowed fixed-size array of borrow types.
+pub fn fd_first<'a, 'b>(fds: &'a [std::os::fd::BorrowedFd<'b>; 10]) -> i32 {
+    use std::os::fd::AsRawFd;
+    fds[0].as_raw_fd()
 }
 
 #[cfg_attr(feature = "ffi", ffier::export)]
@@ -2225,6 +2293,8 @@ ffier::library_definition!("ft", library_tag = 1,
     value InputEvent,
     value ArrayBundle,
     value PayloadPair,
+    #[cfg(unix)]
+    value BorrowedFdBundle,
     trait SampleSource = 33,
     trait OptionalSource = 35,
     OptionalSource for FixedSource,
@@ -2248,6 +2318,18 @@ ffier::library_definition!("ft", library_tag = 1,
     fn event_bump_payload_code,
     fn event_make,
     fn event_checked,
+    #[cfg(unix)]
+    fn fd_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_count,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_total,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_bump,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_make,
     fn slider_event_sequence_sum,
     fn slider_payload_code_sum,
     fn array_sum_fixed,

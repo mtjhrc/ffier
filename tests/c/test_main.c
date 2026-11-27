@@ -66,6 +66,23 @@ void value_struct_array_fields(void) {
     assert(ft_payload_pair_sum(&pair) == 16);
 }
 
+/* A lifetime-bearing value struct with an array of borrowed fds. The lifetime
+ * is the caller's borrow contract; C sees `int fds[4]`. */
+#ifndef _WIN32
+void value_struct_lifetime_array_of_fds(void) {
+    FtBorrowedFdBundle bundle = ft_borrowed_fd_bundle_make(3, 4);
+    assert(bundle.count == 2);
+    assert(bundle.fds[0] == 3);
+    assert(bundle.fds[1] == 4);
+    assert(bundle.fds[2] == 3);
+    assert(bundle.fds[3] == 4);
+    assert(ft_borrowed_fd_bundle_first(&bundle) == 3);
+
+    /* 4 * int + u32, no padding needed. */
+    assert(sizeof(FtBorrowedFdBundle) == 20);
+}
+#endif
+
 /* A slice of value structs is pointer plus length, exactly like a primitive
  * slice: the elements cross by value, so nothing is converted per element. */
 void value_struct_slice(void) {
@@ -1394,6 +1411,9 @@ int main(int argc, char** argv) {
     RUN_TEST(value_struct_array_fields);
     RUN_TEST(fixed_array_parameter);
     RUN_TEST(value_struct_slice);
+    #ifndef _WIN32
+    RUN_TEST(value_struct_lifetime_array_of_fds);
+    #endif
     RUN_TEST(value_struct_inline_field_of_struct);
     RUN_TEST(value_struct_result_return);
     RUN_TEST(value_struct_optional_return);

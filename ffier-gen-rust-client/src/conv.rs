@@ -39,23 +39,35 @@ fn borrowed_handle(tr: &TypeRef, lib: &Library) -> Option<String> {
 /// not satisfy that, so its pointer is cast at the call instead — the extern only
 /// forwards it. The cast keeps the argument's mutability, since `*const` and
 /// `*mut` are not interchangeable.
-fn erase_lifetime_cast(tr: &TypeRef, lib: &Library, expr: &str) -> String {
-    // Only a borrow of a lifetime-bearing value struct needs this: everything
-    // else either has no lifetime or is already `'static`.
-    let borrowed_value_struct = lib.is_value_struct(&tr.type_name)
-        && tr.ref_kind != RefKind::None
+fn needs_lifetime_erase(tr: &TypeRef, lib: &Library) -> bool {
+    lib.is_value_struct(&tr.type_name)
         && lib
             .type_entry(&tr.type_name)
-            .is_some_and(|e| !e.lifetime_params.is_empty());
-    if !borrowed_value_struct {
+            .is_some_and(|e| !e.lifetime_params.is_empty())
+}
+
+fn erase_lifetime_cast(tr: &TypeRef, lib: &Library, expr: &str) -> String {
+    // Only a lifetime-bearing value struct needs this: everything else either
+    // has no lifetime or is already `'static`.
+    if !needs_lifetime_erase(tr, lib) {
         return expr.to_string();
     }
-    let ptr = if tr.ref_kind == RefKind::Mut {
-        "*mut _"
-    } else {
-        "*const _"
-    };
-    format!("{expr} as {ptr}")
+    match tr.ref_kind {
+        // A borrow loses its lifetime in the pointer type.
+        RefKind::Mut => format!("{expr} as *mut _"),
+        RefKind::Shared => format!("{expr} as *const _"),
+        // By value the extern names `T<'static>` and the conversion yields
+        // `T<'a>`. The layout is identical and the callee only borrows it for
+        // the call, so erasing the lifetime is a reinterpretation, not a
+        // conversion.
+        // Spelled out rather than inferred: clippy requires both sides, and
+        // naming them documents exactly what the erasure is.
+        RefKind::None => format!(
+            "core::mem::transmute::<{}, {}>({expr})",
+            tr.to_rust_type(),
+            tr.to_rust_type_static()
+        ),
+    }
 }
 
 /// The Rust element type and length of a fixed-size array parameter, read from
@@ -83,12 +95,17 @@ pub(crate) fn lower_arg(p: &Param, lib: &Library) -> Converted {
                 // `FfiTransparent` is what permits it.
                 let tok = ffi_traits::token(element, lib);
                 let elem = element.to_rust_type();
+                let ptr = format!("ffier::ffier_slice_c::<{tok}, {elem}>({name}).as_ptr()");
+                // The extern spells the element's lifetime `'static`; the slice
+                // is only borrowed for the call.
+                let ptr = if needs_lifetime_erase(element, lib) {
+                    format!("{ptr} as *const _")
+                } else {
+                    ptr
+                };
                 return Converted {
                     pre: Vec::new(),
-                    exprs: vec![
-                        format!("ffier::ffier_slice_c::<{tok}, {elem}>({name}).as_ptr()"),
-                        format!("{name}.len()"),
-                    ],
+                    exprs: vec![ptr, format!("{name}.len()")],
                 };
             }
             // Ref elements (strings): convert each into a C array.
