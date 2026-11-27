@@ -1,4 +1,4 @@
-//! expected-error: expected `u16`, found `u64`
+//! expected-error: a bitflags type must have the layout of its integer
 
 #[allow(non_camel_case_types)]
 type u16 = u64;

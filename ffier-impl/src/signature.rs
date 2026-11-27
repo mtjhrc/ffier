@@ -7,7 +7,7 @@ use crate::alias::AliasContext;
 use crate::attrs::{extract_doc_comments, parse_ffier_param_attrs};
 use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::contracts::thread_safety_bound;
-use crate::meta::erase_lifetimes;
+use crate::meta::{ArrayAccess, erase_lifetimes};
 use crate::types::{
     extract_result_types, is_handle_slice, is_str_slice, is_unit_type, replace_self_type,
     slice_elem, type_ident_name, unwrap_invisible_group,
@@ -42,6 +42,45 @@ impl TypePair {
     }
 }
 
+/// Validate a fixed-size array parameter and return its length.
+///
+/// The length must be a nonzero integer literal, since the C header spells it
+/// out. The element must be a value: C passes the elements inline, so neither
+/// a borrow per element nor a nested array has a C spelling.
+fn check_array_param(array: &syn::TypeArray) -> syn::Result<usize> {
+    let array_ty = Type::Array(array.clone());
+    if let Some(error) = crate::types::array_len_error(&array_ty) {
+        return Err(error);
+    }
+    // A borrow anywhere in the element (`&T`, `Option<&T>`) makes it a pointer,
+    // which the array's own access cannot express.
+    struct FindReference(bool);
+    impl VisitMut for FindReference {
+        fn visit_type_reference_mut(&mut self, _: &mut syn::TypeReference) {
+            self.0 = true;
+        }
+    }
+    let mut find = FindReference(false);
+    find.visit_type_mut(&mut array.elem.as_ref().clone());
+    if find.0 {
+        return Err(syn::Error::new_spanned(
+            &array.elem,
+            "ffier: a fixed-size array of references is not supported; the elements \
+             must be values, because C passes them inline",
+        ));
+    }
+    match unwrap_invisible_group(&array.elem) {
+        Type::Array(_) | Type::Slice(_) => Err(syn::Error::new_spanned(
+            &array.elem,
+            "ffier does not support nested fixed-size arrays; use a value struct for \
+             the inner array",
+        )),
+        _ => Ok(crate::types::array_parts(&array_ty)
+            .expect("length validated above")
+            .1),
+    }
+}
+
 /// Handle slices (`&[&T]` / `&[T]` of non-primitive types) were removed in 0.4.0:
 /// borrowed handle-slice returns could not preserve source lifetimes.
 fn handle_slice_error(ty: &Type) -> syn::Error {
@@ -69,9 +108,17 @@ enum ParamKind {
     Regular,
     /// `&[&str]` — slice of string references, expands to two C params.
     StrSlice,
-    /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
-    /// expands to two C params (pointer to element array + length).
+    /// `&[T]` where T crosses the ABI by value (a primitive, value struct,
+    /// enum, or bitflags) — expands to two C params (pointer to element array
+    /// plus length).
     ValueSlice,
+    /// `[T; N]`, `&[T; N]` or `&mut [T; N]` — a fixed-size array. One C
+    /// param, a pointer to exactly `N` elements.
+    FixedArray {
+        access: ArrayAccess,
+        len: usize,
+        ref_lifetime: Option<syn::Ident>,
+    },
     /// `impl Trait` parameter — generator resolves dispatch types from trait map.
     ImplTrait {
         trait_name: String,
@@ -498,8 +545,70 @@ pub(crate) fn parse_method_sig(
                 None => (*pt.ty).clone(),
             };
 
-            if is_handle_slice(&param_ty_bridge) {
+            // `&[&T]` is a slice of borrowed handles. A borrow per element
+            // cannot be represented: C would receive an array of pointers whose
+            // pointees it cannot own. `&[&str]` is handled above as a string
+            // slice.
+            //
+            // `&[T]` of a named type is different: it is either a value-struct
+            // slice or a handle slice, which syntax cannot tell apart. Both
+            // reach the `slice_elem` branch below, and the bridge resolves the
+            // element against the type registry, where a handle is rejected and
+            // a value struct is accepted.
+            if crate::types::is_borrowed_handle_slice(&param_ty_bridge) {
                 return Err(handle_slice_error(&pt.ty));
+            }
+
+            // `[T; N]`, borrowed or owned. Either way it is one C parameter, the
+            // element pointer that the C declaration `T a[N]` decays to. A
+            // borrowed array is reinterpreted in place; an owned one is
+            // converted element by element, so its elements move.
+            let array_param = match unwrap_invisible_group(&param_ty_rust) {
+                Type::Reference(reference) => match unwrap_invisible_group(&reference.elem) {
+                    Type::Array(array) => {
+                        let access = if reference.mutability.is_some() {
+                            ArrayAccess::Mut
+                        } else {
+                            ArrayAccess::Shared
+                        };
+                        // An elided or `'_` lifetime stays `None`: the client
+                        // elides it too, so the two agree.
+                        let ref_lifetime = reference
+                            .lifetime
+                            .as_ref()
+                            .filter(|lt| lt.ident != "_")
+                            .map(|lt| lt.ident.clone());
+                        Some((array, access, ref_lifetime))
+                    }
+                    _ => None,
+                },
+                Type::Array(array) => Some((array, ArrayAccess::Owned, None)),
+                _ => None,
+            };
+            if let Some((array, access, ref_lifetime)) = array_param {
+                let len = check_array_param(array)?;
+                if param_attrs.foreign_crate.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &pt.pat,
+                        "#[ffier(foreign = ...)] does not apply to array parameters; \
+                         handles cannot be array elements",
+                    ));
+                }
+                let elem = unwrap_invisible_group(&array.elem);
+                return Ok(ParamInfo {
+                    name: pi.ident.clone(),
+                    kind: ParamKind::FixedArray {
+                        access,
+                        len,
+                        ref_lifetime,
+                    },
+                    types: Some(TypePair {
+                        bridge: ctx.bridge_tokens(elem),
+                        rust: quote! { #elem },
+                        foreign_crate: None,
+                        foreign_c_name: None,
+                    }),
+                });
             }
 
             if (is_str_slice(&param_ty_bridge) || slice_elem(&param_ty_bridge).is_some())
@@ -591,6 +700,17 @@ pub(crate) fn parse_method_sig(
                 Some(sty) => replace_self_type(ty, sty),
                 None => (**ty).clone(),
             };
+
+            // C cannot return an array, and Rust lowers a bare array as an
+            // aggregate, so there is no shared spelling. Wrapping the array in a
+            // value struct is the supported way to return one.
+            if let Some((_, _)) = crate::types::array_parts(&ty_rust) {
+                return Err(syn::Error::new_spanned(
+                    ty,
+                    "ffier: a fixed-size array cannot be returned; C cannot return an \
+                     array. Return a value struct with the array as a field instead",
+                ));
+            }
 
             if let Some(never) = never_return(ty, ctx) {
                 never
@@ -771,6 +891,18 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
             ParamKind::Regular => quote! { regular },
             ParamKind::StrSlice => quote! { str_slice },
             ParamKind::ValueSlice => quote! { value_slice },
+            ParamKind::FixedArray {
+                access,
+                len,
+                ref_lifetime,
+            } => {
+                let access = access.meta_ident();
+                let lt: Vec<_> = ref_lifetime.iter().collect();
+                quote! {
+                    fixed_array, access = #access, len = #len,
+                    ref_lifetime = [#(#lt),*]
+                }
+            }
             ParamKind::ImplTrait { trait_name, dispatch, ref_kind, trait_lifetime_args, lifetime_bounds, ref_lifetime } => {
                 let dispatch_ident = format_ident!("{dispatch}");
                 let ref_kind_ident = match ref_kind.as_str() {

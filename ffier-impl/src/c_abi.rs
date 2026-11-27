@@ -6,7 +6,9 @@ use std::collections::HashSet;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::meta::{MetaMethod, MetaParamKind, MetaReturn, MetaTypePair, erase_lifetimes};
+use crate::meta::{
+    ArrayAccess, MetaMethod, MetaParamKind, MetaReturn, MetaTypePair, erase_lifetimes,
+};
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 use crate::types::unwrap_invisible_group;
 
@@ -118,7 +120,7 @@ fn foreign_wrapper_type(tp: &MetaTypePair, foreign_crate: &TokenStream) -> Optio
 }
 
 /// `<T as FfiType<Tok>>::CRepr` for a bridge type.
-fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
+pub(crate) fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
     quote! { <#ty as ffier::FfiType<#tok>>::CRepr }
 }
 
@@ -154,6 +156,19 @@ pub(crate) fn c_signature(
                 let elem = c_repr(&tp.bridge_type, &token_for(tp, local_token));
                 push(p.name.clone(), quote! { *const #elem });
                 push(format_ident!("{}_len", p.name), quote! { usize });
+            }
+            // The C declaration is `T name[N]`, but the ABI is a plain
+            // element pointer: that is exactly what the array declarator decays
+            // to, so the extern signature names the pointer.
+            MetaParamKind::FixedArray {
+                pair: tp, access, ..
+            } => {
+                let elem = c_repr(&tp.bridge_type, &token_for(tp, local_token));
+                let ptr = match access {
+                    ArrayAccess::Mut => quote! { *mut #elem },
+                    ArrayAccess::Owned | ArrayAccess::Shared => quote! { *const #elem },
+                };
+                push(p.name.clone(), ptr);
             }
         }
     }

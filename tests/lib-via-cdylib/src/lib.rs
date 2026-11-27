@@ -46,6 +46,18 @@ mod callback_errors {
 }
 
 #[cfg(test)]
+mod array_param_tests {
+    use super as api;
+
+    use super::init;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../array_params_client.rs"
+    ));
+}
+
+#[cfg(test)]
 mod receiver_default_tests {
     use super as api;
 
@@ -797,6 +809,123 @@ mod tests {
         let longer = str_append(str_owned("plane"), "s");
         assert_eq!(&*longer, "planes");
         assert_eq!(longer.to_string(), "planes");
+    }
+
+    #[test]
+    fn fixed_array_and_value_slice_round_trip() {
+        init();
+
+        // `&[T; N]` lowered to the element pointer, and `&mut` written through.
+        let values = [3, 4];
+        assert_eq!(array_sum_fixed(&values), 7);
+        let mut doubled = [1, 1];
+        array_double_fixed(&mut doubled);
+        assert_eq!(doubled, [2, 2]);
+
+        // Array fields of a value struct, by value both ways.
+        let bundle = array_bundle_make(10, 20);
+        assert_eq!(bundle.values, [10, 20]);
+        assert_eq!(bundle.tag, 7);
+        assert_eq!(bundle.name, [1, 2, 3]);
+        assert_eq!(array_bundle_sum(bundle), 37);
+
+        // A slice of value structs, and a slice element that is itself nested.
+        let events = [
+            event_make(LogLevel::Warn, 11),
+            event_make(LogLevel::Info, 31),
+        ];
+        assert_eq!(slider_event_sequence_sum(&events), 42);
+        let payloads = [
+            EventPayload {
+                code: 5,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: 9,
+                weight: 2.0,
+            },
+        ];
+        assert_eq!(slider_payload_code_sum(&payloads), 14);
+
+        // A slice of a value struct with an array field.
+        let pair = payload_pair_make(5, 9);
+        assert_eq!(pair.count, 2);
+        assert_eq!(payload_pair_sum(&pair), 16);
+
+        // Slices of an enum and of bitflags cross as their integer form.
+        let levels = [LogLevel::Off, LogLevel::Warn, LogLevel::Trace];
+        assert_eq!(count_enabled_levels(&levels), 2);
+        let flags = [Permissions::READ, Permissions::WRITE | Permissions::DELETE];
+        assert_eq!(
+            union_permissions(&flags),
+            Permissions::READ | Permissions::WRITE | Permissions::DELETE
+        );
+    }
+
+    /// A value slice handed to a Rust callback: lowered by the client, lifted
+    /// by the library, lowered again for the vtable slot, lifted by the
+    /// trampoline.
+    #[test]
+    fn value_slice_reaches_a_rust_callback() {
+        init();
+        struct Sum;
+        impl LevelSink for Sum {
+            fn take_levels(&mut self, levels: &[LogLevel]) -> u32 {
+                levels.iter().map(|level| *level as u32).sum()
+            }
+        }
+        assert_eq!(feed_levels(Sum, &[LogLevel::Warn, LogLevel::Trace]), 2 + 5);
+        assert_eq!(feed_levels(Sum, &[]), 0);
+    }
+
+    /// The client's copy of a value struct must be the same layout as the
+    /// library's, which is what lets it be passed and returned by value.
+    #[test]
+    fn value_struct_layout_matches_the_library() {
+        init();
+        use std::mem::{align_of, size_of};
+        assert_eq!(size_of::<ArrayBundle>(), 12);
+        assert_eq!(align_of::<ArrayBundle>(), 4);
+        assert_eq!(size_of::<PayloadPair>(), 20);
+    }
+
+    /// A lifetime-bearing value struct, built by the library and read back
+    /// through a borrow the caller owns.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_round_trip() {
+        init();
+        let bundle = borrowed_fd_bundle_make();
+        assert_eq!(bundle.count, 2);
+        assert_eq!(borrowed_fd_bundle_first(&bundle), 0);
+
+        // `&[T; N]` of a borrow type, through the generated client.
+        use std::os::fd::{AsFd, AsRawFd};
+        let stdin = std::io::stdin();
+        let fds = [stdin.as_fd(); 10];
+        assert_eq!(fd_first(&fds), stdin.as_raw_fd());
+    }
+
+    /// Every position a lifetime-bearing value struct can appear in, through the
+    /// generated client: by value, by slice, and by mutable borrow. Each one
+    /// needs the lifetime erased at the call, because the extern spells it
+    /// `'static`.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_all_positions() {
+        init();
+        let bundle = borrowed_fd_bundle_make();
+        assert_eq!(borrowed_fd_bundle_count(bundle), 2);
+
+        let bundles = [bundle, bundle];
+        assert_eq!(borrowed_fd_bundle_total(&bundles), 4);
+
+        // Distinct lifetimes, so the borrow of `owned` ends with the call and the
+        // value is readable again. `&'a mut T<'a>` would keep it borrowed for
+        // good, which is a Rust borrow rule rather than an ffier one.
+        let mut owned = borrowed_fd_bundle_make();
+        borrowed_fd_bundle_bump(&mut owned);
+        assert_eq!(owned.count, 3);
     }
 
     #[test]
