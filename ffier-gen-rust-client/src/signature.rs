@@ -75,6 +75,9 @@ pub(super) fn format_param_sig(p: &ffier_schema::Param) -> String {
         ParamType::Slice { element, .. } => {
             format!("{}: &[{}]", p.name, element.to_rust_type())
         }
+        // The element ref carries both the borrow and the length, so it spells
+        // `&[T; N]` itself.
+        ParamType::FixedArray { element } => format!("{}: {}", p.name, element.to_rust_type()),
         ParamType::ImplTrait {
             trait_name,
             type_args,

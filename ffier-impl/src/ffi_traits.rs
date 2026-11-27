@@ -44,6 +44,42 @@ pub(crate) fn local_conversions(
     }
 }
 
+/// `FfiTransparent` for `ty`, declaring that its Rust layout is its C layout.
+///
+/// Emitted by the macros that establish that property: exported enums and
+/// bitflags over their `#[repr]` integer, and value structs whose fields are
+/// themselves `FfiTransparent`. Handles, strings, and bytes never get it, so they
+/// cannot be reinterpreted from a C array or stored as a plain field.
+pub(crate) fn ffi_transparent_impl(
+    impl_generics: &TokenStream,
+    ty: &TokenStream,
+    fields: &[TokenStream],
+) -> TokenStream {
+    let tok = local_token();
+    // The struct's layout is its fields' layouts, so the claim holds exactly
+    // when every field is transparent. Asserting that here is what makes the
+    // impl honest: without it any struct could claim the property and a handle
+    // field would be reinterpreted as its pointer.
+    let checks: Vec<TokenStream> = fields
+        .iter()
+        .map(|field| {
+            quote! {
+                const _: () = {
+                    assert!(
+                        <ffier::Witness as ffier::Transparent<#tok, #field>>::TRANSPARENT,
+                        "ffier: a value-struct field must be layout-identical to its C \
+                         representation",
+                    );
+                };
+            }
+        })
+        .collect();
+    quote! {
+        #(#checks)*
+        unsafe impl #impl_generics ffier::FfiTransparent<#tok> for #ty {}
+    }
+}
+
 /// The impls of a native handle type: the value is moved into a new
 /// ffier-allocated handle and consumed back out of it.
 pub(crate) fn native_handle_impls(

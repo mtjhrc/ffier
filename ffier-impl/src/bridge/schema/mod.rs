@@ -490,7 +490,16 @@ fn build_schema(
                 },
                 type_tag: None,
                 bless: None,
-                lifetime_params: vec![],
+                // A value struct's lifetimes are borrows, not identity: C sees
+                // the same `#[repr(C)]` bytes for every `'a`.
+                lifetime_params: value
+                    .lifetimes
+                    .iter()
+                    .map(|lt| LifetimeParam {
+                        name: lt.to_string(),
+                        variance: None,
+                    })
+                    .collect(),
             },
             RegistrySource::Declaration,
             value.name.span(),

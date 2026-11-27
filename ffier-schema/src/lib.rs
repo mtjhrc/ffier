@@ -255,6 +255,17 @@ pub struct TypeRef {
     /// use this to emit `Box<str>` and the caller must free the value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owned: bool,
+    /// Fixed array length when this reference names `[T; N]`.
+    ///
+    /// Only set on a borrowed element (`ref_kind` is `Shared` or `Mut`), a
+    /// value-struct field, or a slice element. A by-value array parameter and
+    /// any array return are rejected by the bridge: Rust does not lower a raw
+    /// array by value the way C decays a parameter, so both sides would
+    /// disagree. A field is plain `#[repr(C)]` layout, and a borrowed array
+    /// crosses as `*const T` / `*mut T` — the same pointer C's `T a[N]`
+    /// parameter decays to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_len: Option<usize>,
 }
 
 /// How a type is accessed at a usage site.
@@ -279,6 +290,25 @@ impl TypeRef {
         }
     }
 
+    /// True when this reference is a fixed-size array.
+    pub fn is_array(&self) -> bool {
+        self.array_len.is_some()
+    }
+
+    /// The element type of a fixed-size array, with no borrow and no length.
+    ///
+    /// `&[T; N]` borrows the whole array rather than each element, and `N`
+    /// belongs to the array rather than to `T`. Both are dropped so what remains
+    /// is the type that actually crosses the ABI, one element at a time.
+    pub fn array_element(&self) -> TypeRef {
+        TypeRef {
+            ref_kind: RefKind::None,
+            ref_lifetime: None,
+            array_len: None,
+            ..self.clone()
+        }
+    }
+
     /// Reconstruct the Rust type syntax from this reference.
     /// E.g. `TypeRef { type: "Widget", ref_kind: Shared, ref_lifetime: Some("a") }` → `&'a Widget`
     /// E.g. `TypeRef { type: "View", type_args: ["a"] }` → `View<'a>`
@@ -294,33 +324,10 @@ impl TypeRef {
     }
 
     fn to_rust_type_inner(&self, use_static: bool) -> String {
+        // The type itself first, then the array, then the borrow: `&[T; N]`,
+        // never `[&T; N]`. A borrow belongs to the whole array, because that is
+        // what `&[T; N]` means and what the C parameter `T a[N]` decays from.
         let mut s = String::new();
-
-        // Reference prefix
-        match self.ref_kind {
-            RefKind::None => {}
-            RefKind::Shared => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-            }
-            RefKind::Mut => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-                s.push_str("mut ");
-            }
-        }
 
         // Type name
         s.push_str(&self.type_name);
@@ -340,6 +347,42 @@ impl TypeRef {
                 }
             }
             s.push('>');
+        }
+
+        // A fixed-size array wraps the element, which is everything above.
+        if let Some(len) = self.array_len {
+            s = format!("[{s}; {len}]");
+        }
+
+        // Reference prefix, outermost.
+        match self.ref_kind {
+            RefKind::None => {}
+            RefKind::Shared => {
+                s = format!(
+                    "&{}{s}",
+                    if use_static {
+                        "'static ".to_string()
+                    } else {
+                        self.ref_lifetime
+                            .as_ref()
+                            .map(|lt| format!("'{lt} "))
+                            .unwrap_or_default()
+                    }
+                );
+            }
+            RefKind::Mut => {
+                s = format!(
+                    "&{}mut {s}",
+                    if use_static {
+                        "'static ".to_string()
+                    } else {
+                        self.ref_lifetime
+                            .as_ref()
+                            .map(|lt| format!("'{lt} "))
+                            .unwrap_or_default()
+                    }
+                );
+            }
         }
 
         s
@@ -380,6 +423,14 @@ pub struct ValueStruct {
     pub name: String,
     /// Library-prefixed C typedef name.
     pub c_name: String,
+    /// Lifetime parameters in declaration order.
+    ///
+    /// A value struct may borrow: `struct Planes<'a> { fds: [BorrowedFd<'a>; 4] }`
+    /// is a plain `#[repr(C)]` layout, because `BorrowedFd` is
+    /// `#[repr(transparent)]` over `RawFd`. The borrow is a contract on the
+    /// caller, not a wire representation: C sees an `int32_t fds[4]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifetime_params: Vec<String>,
     /// Fields in source declaration order.
     pub fields: Vec<ValueField>,
     /// Conditional compilation predicate gating this type. `None` = unconditional.
@@ -558,6 +609,15 @@ pub enum ParamType {
         /// Lifetime on the reference, not on the callback value or trait.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_lifetime: Option<String>,
+    },
+    /// Borrowed fixed-size array — one Rust `&[T; N]` param, one C param.
+    ///
+    /// The C parameter is declared `T name[static N]`, which decays to a plain
+    /// `T*` at the ABI. `element` is the borrowed element and its `array_len`
+    /// is `N`, so both the declarator and the Rust spelling come from it.
+    FixedArray {
+        /// Element type, borrowed. `array_len` is `Some(N)`.
+        element: TypeRef,
     },
 }
 
@@ -1033,11 +1093,19 @@ impl Library {
     /// Panics if the type is not in the registry or if the alias chain
     /// exceeds 16 hops (indicates a cycle).
     pub fn c_type_of(&self, name: &str) -> &str {
+        Self::c_type_of_entry(&self.type_registry, name)
+    }
+
+    /// [`c_type_of`](Self::c_type_of) against a bare registry, so callers that
+    /// are still building the library can resolve a C type.
+    pub fn c_type_of_entry<'a>(
+        type_registry: &'a BTreeMap<String, TypeEntry>,
+        name: &str,
+    ) -> &'a str {
         const MAX_DEPTH: usize = 16;
         let mut current = name;
         for _ in 0..MAX_DEPTH {
-            let entry = self
-                .type_registry
+            let entry = type_registry
                 .get(current)
                 .unwrap_or_else(|| panic!("type `{current}` not found in type_registry"));
             match &entry.kind {
@@ -1068,6 +1136,11 @@ impl Library {
     /// Resolve the C type at a usage site. References to value structs become
     /// typed pointers to the `#[repr(C)]` layout; other types keep their
     /// registry spelling, because handles are already pointers.
+    ///
+    /// A fixed-size array resolves to its element type, which is what an
+    /// array lowers to at the ABI: a C parameter `T a[N]` is a `T*`, and a
+    /// field's `[N]` suffix is added by the header generator, which knows the
+    /// declarator name.
     pub fn c_type_of_ref(&self, type_ref: &TypeRef) -> String {
         let base = self.c_type_of(&type_ref.type_name);
         if type_ref.ref_kind == RefKind::Mut
@@ -1090,6 +1163,44 @@ impl Library {
         }
     }
 
+    /// A value-struct field declarator: `T name` or `T name[N]`.
+    ///
+    /// A field cannot be a reference, so the only modifier it can carry is a
+    /// fixed array length, and C puts that on the declarator rather than on the
+    /// type.
+    pub fn c_field_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        let base = self.c_type_of_ref(type_ref);
+        match type_ref.array_len {
+            Some(len) => format!("{base} {name}[{len}]"),
+            None => format!("{base} {name}"),
+        }
+    }
+
+    /// A parameter declarator: `T name`, or `T name[static N]` for a borrowed
+    /// fixed-size array.
+    ///
+    /// `T name[static N]` and `T* name` are the same ABI. The `static N`
+    /// spelling states the minimum element count the callee reads, so a C
+    /// caller passing a shorter array is undefined behaviour rather than a
+    /// silent over-read, and the compiler can reject a null or undersized
+    /// argument where it can see one.
+    pub fn c_param_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        match type_ref.array_len {
+            Some(len) => {
+                // The element crosses by value, so the array is spelled from
+                // the element alone: only the borrow adds `const`.
+                let element = type_ref.array_element();
+                let base = self.c_type_of_ref(&element);
+                let base = match type_ref.ref_kind {
+                    RefKind::Shared => format!("const {base}"),
+                    _ => base,
+                };
+                format!("{base} {name}[static {len}]")
+            }
+            None => format!("{} {name}", self.c_type_of_ref(type_ref)),
+        }
+    }
+
     /// Collect all type names referenced by methods, params, returns, errors,
     /// enums, and aliases in this library. Used to prune unreferenced types.
     pub fn referenced_types(&self) -> std::collections::HashSet<&str> {
@@ -1105,6 +1216,9 @@ impl Library {
                         refs.insert(&tr.type_name);
                     }
                     ParamType::Slice { element, .. } => {
+                        refs.insert(&element.type_name);
+                    }
+                    ParamType::FixedArray { element, .. } => {
                         refs.insert(&element.type_name);
                     }
                     ParamType::ImplTrait { trait_name, .. } => {
@@ -1342,6 +1456,7 @@ mod lifetime_tests {
             type_args: vec![],
             optional: false,
             owned: false,
+            array_len: None,
         };
 
         // Only the type blessed as bytes has a writable C typedef next to it.

@@ -5,7 +5,9 @@ use core::marker::PhantomData;
 
 mod ffi_type;
 pub use ffi_type::{
-    ClientHandle, FfiBorrow, FfiErrorPayload, FfiHandle, FfiType, FromC, IntoC, NativeHandle,
+    ClientHandle, FfiBorrow, FfiErrorPayload, FfiHandle, FfiTransparent, FfiType, FromC, IntoC,
+    NativeHandle, Transparent, Witness, ffier_array_ptr, ffier_array_ptr_mut, ffier_array_ref,
+    ffier_array_ref_mut, ffier_slice_c, ffier_slice_c_mut, ffier_slice_rust,
 };
 
 /// Callback handle retaining its owned value (`Box<T>`) or borrow type.

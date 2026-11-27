@@ -46,6 +46,8 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
     let cfg_attr = export_cfg.cfg_attr();
 
     let (reexport_helpers, reexport_bundle) = reexport_helpers(&[&helper_mod_name], &cfg_attr);
+    let ffi_transparent =
+        crate::ffi_traits::ffi_transparent_impl(&quote! {}, &quote! { #name }, &[]);
     let conversions = crate::ffi_traits::local_conversions(
         &quote! {},
         &quote! { #name },
@@ -69,6 +71,7 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
         macro_rules! #internal_macro_name {
             #reexport_helpers
             (@on_library_export, $__type_tag:expr, [$($__handle:ident),*], [$($__value:ident),*]) => {
+                #ffi_transparent
                 #conversions
                 impl ffier::FfiBorrow<__FfierLocalToken> for #name {
                     fn borrow_as_c(&self) -> #repr_ident { self.bits() }

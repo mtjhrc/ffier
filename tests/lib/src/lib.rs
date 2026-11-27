@@ -1532,6 +1532,26 @@ pub struct InputEvent {
     pub payload: EventPayload,
 }
 
+/// Fixed-size array fields. The Rust layout is the C layout, so each field is
+/// the same bytes on both sides: the header spells them `int32_t values[2]`.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrayBundle {
+    pub values: [i32; 2],
+    pub tag: u8,
+    pub name: [u8; 3],
+}
+
+/// An array of a nested value struct, to prove the element need not be scalar.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PayloadPair {
+    pub payloads: [EventPayload; 2],
+    pub count: u32,
+}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1599,6 +1619,72 @@ pub fn event_payload_code(event: &InputEvent) -> u16 {
 /// Mutate a value struct through a mutable pointer.
 pub fn event_bump_payload_code(event: &mut InputEvent) {
     event.payload.code += 1;
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a slice of value structs. The elements cross by value, pointer + length.
+pub fn slider_event_sequence_sum(events: &[InputEvent]) -> u32 {
+    events.iter().map(|event| event.sequence).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a slice of a value struct with a nested struct field.
+pub fn slider_payload_code_sum(payloads: &[EventPayload]) -> u16 {
+    payloads.iter().map(|payload| payload.code).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a borrowed fixed-size array. C sees `const int32_t values[static 2]`.
+pub fn array_sum_fixed(values: &[i32; 2]) -> i32 {
+    values.iter().sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Double each element of a borrowed fixed-size array in place.
+pub fn array_double_fixed(values: &mut [i32; 2]) {
+    for value in values.iter_mut() {
+        *value *= 2;
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum the array fields of a value struct passed inline.
+pub fn array_bundle_sum(bundle: ArrayBundle) -> i32 {
+    bundle.values.iter().sum::<i32>() + i32::from(bundle.tag)
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Round-trip a value struct with array fields.
+pub fn array_bundle_make(first: i32, second: i32) -> ArrayBundle {
+    ArrayBundle {
+        values: [first, second],
+        tag: 7,
+        name: [1, 2, 3],
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a value struct with an array of nested value structs.
+pub fn payload_pair_sum(pair: &PayloadPair) -> i32 {
+    pair.payloads.iter().map(|p| i32::from(p.code)).sum::<i32>() + pair.count as i32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Return a value struct handled entirely by value that itself has array fields.
+pub fn payload_pair_make(code0: u16, code1: u16) -> PayloadPair {
+    PayloadPair {
+        payloads: [
+            EventPayload {
+                code: code0,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: code1,
+                weight: 2.0,
+            },
+        ],
+        count: 2,
+    }
 }
 
 #[cfg_attr(feature = "ffi", ffier::export)]
@@ -2137,6 +2223,8 @@ ffier::library_definition!("ft", library_tag = 1,
     bitflags Permissions,
     value EventPayload,
     value InputEvent,
+    value ArrayBundle,
+    value PayloadPair,
     trait SampleSource = 33,
     trait OptionalSource = 35,
     OptionalSource for FixedSource,
@@ -2160,6 +2248,14 @@ ffier::library_definition!("ft", library_tag = 1,
     fn event_bump_payload_code,
     fn event_make,
     fn event_checked,
+    fn slider_event_sequence_sum,
+    fn slider_payload_code_sum,
+    fn array_sum_fixed,
+    fn array_double_fixed,
+    fn array_bundle_sum,
+    fn array_bundle_make,
+    fn payload_pair_sum,
+    fn payload_pair_make,
     fn source_next_sequence,
     fn borrowed_source_next_sequence,
     fn sample_at,

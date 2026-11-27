@@ -339,10 +339,24 @@ pub enum ImplTraitRefKind {
 pub enum MetaParamKind {
     Regular(MetaTypePair),
     StrSlice,
-    /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
-    /// expands to two C params (pointer to element array + length).
-    /// The `MetaTypePair` contains the element type (T, not &[T]).
+    /// `&[T]` where T crosses the ABI by value (a primitive, value struct,
+    /// enum, or bitflags) — expands to two C params (pointer to element array
+    /// plus length). The `MetaTypePair` contains the element type (T, not
+    /// &[T]).
     ValueSlice(MetaTypePair),
+    /// `&[T; N]` — a borrowed fixed-size array. One C parameter: the element
+    /// pointer the C declaration's `T a[N]` decays to. `pair` carries the
+    /// element type; `mutable` distinguishes `&mut [T; N]` from `&[T; N]`.
+    FixedArray {
+        pair: MetaTypePair,
+        mutable: bool,
+        /// Element count. Carried explicitly because the ABI pointer does not
+        /// encode it: only the callee's type does.
+        len: usize,
+        /// The borrow's own lifetime, when the source named one. Recorded so the
+        /// generated client can keep it instead of eliding it to a fresh one.
+        ref_lifetime: Option<Ident>,
+    },
     /// `impl Trait` parameter — the generator resolves concrete dispatch
     /// types from the trait map built from `@trait_impl`/`@implementable` metadata entries.
     ImplTrait {
@@ -480,6 +494,8 @@ impl HasPrefix for MetaBitflags {
 pub struct MetaValueStruct {
     pub name: Ident,
     pub prefix: String,
+    /// Lifetime parameters, in declaration order.
+    pub lifetimes: Vec<Ident>,
     pub fields: Vec<MetaValueField>,
     /// `#[cfg(...)]` predicate for the entire struct. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -1021,6 +1037,31 @@ impl syn::parse::Parse for MetaParam {
                 let types = parse_type_pair(input)?;
                 MetaParamKind::ValueSlice(types)
             }
+            // `mutable` precedes the type pair: the parser reads the kind's
+            // own fields before the shared pair.
+            "fixed_array" => {
+                parse_comma(input)?;
+                expect_key(input, "mutable")?;
+                let mutable: syn::LitBool = input.parse()?;
+                parse_comma(input)?;
+                expect_key(input, "len")?;
+                let len: syn::LitInt = input.parse()?;
+                parse_comma(input)?;
+                expect_key(input, "ref_lifetime")?;
+                let ref_lifetime = parse_bracketed_list(input, Ident::parse_any)?;
+                if ref_lifetime.len() > 1 {
+                    return Err(input.error("array borrow has more than one lifetime"));
+                }
+                let ref_lifetime = ref_lifetime.into_iter().next();
+                parse_comma(input)?;
+                let types = parse_type_pair(input)?;
+                MetaParamKind::FixedArray {
+                    pair: types,
+                    mutable: mutable.value,
+                    len: len.base10_parse()?,
+                    ref_lifetime,
+                }
+            }
             "impl_trait" => {
                 parse_comma(input)?;
                 expect_key(input, "trait_name")?;
@@ -1357,6 +1398,10 @@ impl syn::parse::Parse for MetaValueStruct {
         let prefix = parse_string(input)?;
         parse_comma(input)?;
 
+        expect_key(input, "lifetimes")?;
+        let lifetimes = parse_bracketed_list(input, Ident::parse_any)?;
+        parse_comma(input)?;
+
         expect_key(input, "fields")?;
         let fields = parse_bracketed_list(input, |content| {
             let inner;
@@ -1379,6 +1424,7 @@ impl syn::parse::Parse for MetaValueStruct {
         Ok(MetaValueStruct {
             name,
             prefix,
+            lifetimes,
             fields,
             cfg_predicate,
         })

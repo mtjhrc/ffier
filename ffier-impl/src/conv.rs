@@ -175,12 +175,44 @@ pub(crate) fn lift_param(
                 exprs: vec![quote! { &#binding }],
             }
         }
-        MetaParamKind::ValueSlice(_) => {
+        // `&[T]` of a value: the C array *is* the slice, when each element's
+        // Rust bytes are its C bytes. `FfiTransparent` is what establishes
+        // that, so an element whose C representation differs — an enum over
+        // `u32`, a handle behind a pointer — is cast to its C form and a type
+        // that is neither fails to compile.
+        MetaParamKind::ValueSlice(tp) => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
             let slice = lift_slice();
             let binding = format_ident!("__{id}_slice");
             Converted {
-                pre: vec![quote! { let #binding = #slice; }],
-                exprs: vec![quote! { #binding }],
+                pre: vec![quote! { let #binding: &[#elem] = #slice; }],
+                exprs: vec![quote! { ffier::ffier_slice_c::<#tok, #elem>(#binding) }],
+            }
+        }
+        // `&[T; N]` arrives as an element pointer. The array is reconstituted
+        // from it at the compile-time length; nothing is converted per element.
+        MetaParamKind::FixedArray {
+            pair: tp,
+            mutable,
+            len,
+            // The borrow's lifetime is only needed by the schema, which records
+            // it for the client. The bridge takes it from the callee's own
+            // signature.
+            ref_lifetime: _,
+        } => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
+            // The lifetime comes from the callee's borrow, not from a fixed
+            // `'static`, so an array parameter cannot outlive its caller.
+            let lift = if *mutable {
+                quote! { unsafe { ffier::ffier_array_ref_mut::<#tok, #elem, #len>(#id) } }
+            } else {
+                quote! { unsafe { ffier::ffier_array_ref::<#tok, #elem, #len>(#id) } }
+            };
+            Converted {
+                pre: Vec::new(),
+                exprs: vec![lift],
             }
         }
         MetaParamKind::ImplTrait { .. } => Converted {
@@ -213,11 +245,40 @@ pub(crate) fn lower_arg(
                 exprs: vec![quote! { #binding.as_ptr() }, quote! { #binding.len() }],
             }
         }
-        // Primitives are layout-compatible with their CRepr.
-        MetaParamKind::ValueSlice(_) => Converted {
-            pre: Vec::new(),
-            exprs: vec![quote! { #id.as_ptr() }, quote! { #id.len() }],
-        },
+        // `&[T]` lowers to the element pointer plus its length.
+        MetaParamKind::ValueSlice(tp) => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
+            Converted {
+                pre: Vec::new(),
+                exprs: vec![
+                    quote! { ffier::ffier_slice_c::<#tok, #elem>(#id) },
+                    quote! { #id.len() },
+                ],
+            }
+        }
+        // `&[T; N]` lowers to the element pointer the C parameter decays to.
+        MetaParamKind::FixedArray {
+            pair: tp,
+            mutable,
+            len,
+            // The borrow's lifetime is only needed by the schema, which records
+            // it for the client. The bridge takes it from the callee's own
+            // signature.
+            ref_lifetime: _,
+        } => {
+            let tok = token_for(tp, local_token);
+            let elem = &tp.bridge_type;
+            let lower = if *mutable {
+                quote! { ffier::ffier_array_ptr_mut::<#tok, #elem, #len>(#id) }
+            } else {
+                quote! { ffier::ffier_array_ptr::<#tok, #elem, #len>(#id) }
+            };
+            Converted {
+                pre: Vec::new(),
+                exprs: vec![lower],
+            }
+        }
         MetaParamKind::ImplTrait { .. } => Converted {
             pre: Vec::new(),
             exprs: vec![quote! { core::ptr::null_mut() }],

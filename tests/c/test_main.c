@@ -41,8 +41,59 @@ void value_struct_inline_and_by_pointer(void) {
     assert(ft_event_payload_code(&event) == 1);
 }
 
-void value_struct_result_return(void) {
-    FtEventPayload payload;
+/* Fixed-size array fields: the header spells them `int32_t values[2]`, and the
+ * struct's size and layout must match the Rust definition byte for byte. */
+void value_struct_array_fields(void) {
+    FtArrayBundle bundle = ft_array_bundle_make(10, 20);
+    assert(bundle.values[0] == 10);
+    assert(bundle.values[1] == 20);
+    assert(bundle.tag == 7);
+    assert(bundle.name[0] == 1 && bundle.name[1] == 2 && bundle.name[2] == 3);
+
+    /* 2 * int32 (8) + u8 (1) + 3 * u8 (3), rounded up to the int32 alignment. */
+    assert(sizeof(FtArrayBundle) == 12);
+    assert(_Alignof(FtArrayBundle) == 4);
+    assert(sizeof(FtPayloadPair) == 20);
+
+    assert(ft_array_bundle_sum(bundle) == 37);
+
+    /* An array of nested value structs. */
+    FtPayloadPair pair = ft_payload_pair_make(5, 9);
+    assert(pair.count == 2);
+    assert(pair.payloads[0].code == 5);
+    assert(pair.payloads[1].code == 9);
+    assert(pair.payloads[1].weight == 2.0f);
+    assert(ft_payload_pair_sum(&pair) == 16);
+}
+
+/* A slice of value structs is pointer plus length, exactly like a primitive
+ * slice: the elements cross by value, so nothing is converted per element. */
+void value_struct_slice(void) {
+    FtInputEvent events[2] = {
+        ft_event_make(FT_LOG_LEVEL_WARN, 11),
+        ft_event_make(FT_LOG_LEVEL_INFO, 31),
+    };
+    assert(ft_slider_event_sequence_sum(&events[0], 2) == 42);
+    assert(ft_slider_event_sequence_sum(&events[0], 0) == 0);
+
+    FtEventPayload payloads[2] = {{5, 1.0f}, {9, 2.0f}};
+    assert(ft_slider_payload_code_sum(&payloads[0], 2) == 14);
+}
+
+/* A borrowed fixed-size array parameter decays to a pointer in C, so a plain
+ * array argument is what the declaration `const int32_t values[static 2]`
+ * expects. */
+void fixed_array_parameter(void) {
+    int32_t values[2] = {3, 4};
+    assert(ft_array_sum_fixed(&values[0]) == 7);
+
+    int32_t mutable_values[2] = {1, 1};
+    ft_array_double_fixed(&mutable_values[0]);
+    assert(mutable_values[0] == 2);
+    assert(mutable_values[1] == 2);
+}
+
+void value_struct_result_return(void) {    FtEventPayload payload;
     FtError err = NULL;
     assert(ft_event_checked(7, &payload, &err) == FT_RESULT_SUCCESS);
     assert(err == NULL);
@@ -1340,6 +1391,9 @@ int main(int argc, char** argv) {
 
     printf("\n[value structs]\n");
     RUN_TEST(value_struct_inline_and_by_pointer);
+    RUN_TEST(value_struct_array_fields);
+    RUN_TEST(fixed_array_parameter);
+    RUN_TEST(value_struct_slice);
     RUN_TEST(value_struct_inline_field_of_struct);
     RUN_TEST(value_struct_result_return);
     RUN_TEST(value_struct_optional_return);

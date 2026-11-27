@@ -34,7 +34,7 @@ pub(crate) fn token_for(tp: &MetaTypePair, local_token: &TokenStream) -> TokenSt
 }
 
 /// `<T as FfiType<Tok>>::CRepr` for a bridge type.
-fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
+pub(crate) fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
     quote! { <#ty as ffier::FfiType<#tok>>::CRepr }
 }
 
@@ -70,6 +70,20 @@ pub(crate) fn c_signature(
                 let elem = c_repr(&tp.bridge_type, &token_for(tp, local_token));
                 push(p.name.clone(), quote! { *const #elem });
                 push(format_ident!("{}_len", p.name), quote! { usize });
+            }
+            // The C declaration is `T name[static N]`, but the ABI is a plain
+            // element pointer: that is exactly what the array declarator decays
+            // to, so the extern signature names the pointer.
+            MetaParamKind::FixedArray {
+                pair: tp, mutable, ..
+            } => {
+                let elem = c_repr(&tp.bridge_type, &token_for(tp, local_token));
+                let ptr = if *mutable {
+                    quote! { *mut #elem }
+                } else {
+                    quote! { *const #elem }
+                };
+                push(p.name.clone(), ptr);
             }
         }
     }

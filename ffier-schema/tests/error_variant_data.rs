@@ -9,6 +9,7 @@ fn typed_field(name: &str) -> ErrorField {
         type_args: vec![],
         optional: false,
         owned: false,
+        array_len: None,
     })
 }
 

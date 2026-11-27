@@ -66,6 +66,26 @@ impl CTypeResolver {
                 Ok(tr)
             }
 
+            // [T; N] → recurse into T and record the length. This is the
+            // value-struct field case: the Rust layout *is* the C layout. As a
+            // parameter or return it is rejected later, because C decays an
+            // array argument while Rust passes the array as an aggregate.
+            syn::Type::Array(_) => {
+                if let Some(error) = crate::types::array_len_error(ty) {
+                    return Err(error);
+                }
+                let (elem, len) = crate::types::array_parts(ty).expect("array with literal length");
+                let mut tr = self.type_ref_from_syn(elem)?;
+                if tr.array_len.replace(len).is_some() {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "ffier does not support nested fixed-size arrays (`[[T; M]; N]`); \
+                         use a value struct for the inner array",
+                    ));
+                }
+                Ok(tr)
+            }
+
             // Box<str> → owned str.
             syn::Type::Path(tp) if crate::types::is_box_str(tp) => Ok(ffier_schema::TypeRef {
                 type_name: "str".to_string(),
@@ -74,6 +94,7 @@ impl CTypeResolver {
                 type_args: vec![],
                 optional: false,
                 owned: true,
+                array_len: None,
             }),
 
             // &T or &mut T — extract reference kind, lifetime, then recurse.
@@ -90,6 +111,27 @@ impl CTypeResolver {
                     syn::Type::Path(tp) => {
                         Ok(self.type_ref_from_path(&tp.path, ref_kind, ref_lifetime))
                     }
+                    // &[T; N]: the reference resolution above sets the borrow,
+                    // then the element carries the length.
+                    syn::Type::Array(_) => {
+                        let array_ty = unwrap_invisible_group(ref_ty.elem.as_ref());
+                        if let Some(error) = crate::types::array_len_error(array_ty) {
+                            return Err(error);
+                        }
+                        let (elem, len) =
+                            crate::types::array_parts(array_ty).expect("array with literal length");
+                        let mut tr = self.type_ref_from_syn(elem)?;
+                        if tr.array_len.replace(len).is_some() {
+                            return Err(syn::Error::new_spanned(
+                                array_ty,
+                                "ffier does not support nested fixed-size arrays \
+                                 (`[[T; M]; N]`); use a value struct for the inner array",
+                            ));
+                        }
+                        tr.ref_kind = ref_kind;
+                        tr.ref_lifetime = ref_lifetime;
+                        Ok(tr)
+                    }
                     // &[u8] slice — type name is "[u8]".
                     syn::Type::Slice(sl) => {
                         let elem_str = sl.elem.to_token_stream().to_string().replace(' ', "");
@@ -100,6 +142,7 @@ impl CTypeResolver {
                             type_args: vec![],
                             optional: false,
                             owned: false,
+                            array_len: None,
                         })
                     }
                     // &str is a path and was handled above. Anything else
@@ -113,7 +156,6 @@ impl CTypeResolver {
             syn::Type::Path(tp) => {
                 Ok(self.type_ref_from_path(&tp.path, ffier_schema::RefKind::None, None))
             }
-
             // *mut c_void / *const c_void → opaque pointer primitives.
             syn::Type::Ptr(ptr) if is_c_void(&ptr.elem) => {
                 let type_name = if ptr.mutability.is_some() {
@@ -128,6 +170,7 @@ impl CTypeResolver {
                     type_args: vec![],
                     optional: false,
                     owned: false,
+                    array_len: None,
                 })
             }
 
@@ -140,6 +183,7 @@ impl CTypeResolver {
                 type_args: vec![],
                 optional: false,
                 owned: false,
+                array_len: None,
             }),
 
             // Arrays, non-unit tuples, typed raw pointers, trait objects, bare
@@ -188,6 +232,7 @@ impl CTypeResolver {
             type_args,
             optional: false,
             owned: false,
+            array_len: None,
         }
     }
 

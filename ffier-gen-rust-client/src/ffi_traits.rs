@@ -65,12 +65,45 @@ pub(crate) trait TypeRefExt {
     fn convert_from_c(&self, lib: &Library, arg: &str) -> String;
 }
 
-/// Emit `FfiType` + `IntoC` + `FromC` impls of `ty` under this client's
-/// token. `into_c` is the body of `fn into_c(self)`; `from_c` is the body
-/// of `unsafe fn from_c(repr)`.
+/// Emit `FfiType` + `IntoC` + `FromC` impls of `ty` under this client's token.
+/// `into_c` is the body of `fn into_c(self)`; `from_c` is the body of
+/// `unsafe fn from_c(repr)`.
 pub(crate) fn emit_conversions(
     out: &mut String,
     cfg: Option<&ffier_schema::Cfg>,
+    ty: &str,
+    repr: &str,
+    into_c: &str,
+    from_c: &str,
+) {
+    emit_conversions_generic(out, cfg, "", ty, repr, into_c, from_c);
+}
+
+/// Emit `FfiTransparent` for `ty`: the client's copy of a value struct is the
+/// same `#[repr(C)]` layout as the library's, so it may be a field, an array
+/// element, or a slice element.
+pub(crate) fn emit_transparent(
+    out: &mut String,
+    cfg: Option<&ffier_schema::Cfg>,
+    impl_generics: &str,
+    ty: &str,
+) {
+    use std::fmt::Write;
+
+    crate::cfg::emit_cfg_attr(out, cfg);
+    writeln!(
+        out,
+        "unsafe impl {impl_generics}ffier::FfiTransparent<{TOKEN}> for {ty} {{}}"
+    )
+    .unwrap();
+}
+
+/// [`emit_conversions`] with extra impl generics (e.g. `<'a> `), for a type
+/// that carries lifetime parameters.
+pub(crate) fn emit_conversions_generic(
+    out: &mut String,
+    cfg: Option<&ffier_schema::Cfg>,
+    impl_generics: &str,
     ty: &str,
     repr: &str,
     into_c: &str,
@@ -81,15 +114,15 @@ pub(crate) fn emit_conversions(
     crate::cfg::emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl ffier::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
+        "impl {impl_generics}ffier::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
     )
     .unwrap();
     crate::cfg::emit_cfg_attr(out, cfg);
-    writeln!(out, "impl ffier::IntoC<{TOKEN}> for {ty} {{").unwrap();
+    writeln!(out, "impl {impl_generics}ffier::IntoC<{TOKEN}> for {ty} {{").unwrap();
     writeln!(out, "    fn into_c(self) -> {repr} {{ {into_c} }}").unwrap();
     writeln!(out, "}}").unwrap();
     crate::cfg::emit_cfg_attr(out, cfg);
-    writeln!(out, "impl ffier::FromC<{TOKEN}> for {ty} {{").unwrap();
+    writeln!(out, "impl {impl_generics}ffier::FromC<{TOKEN}> for {ty} {{").unwrap();
     writeln!(
         out,
         "    unsafe fn from_c(repr: {repr}) -> Self {{ {from_c} }}"

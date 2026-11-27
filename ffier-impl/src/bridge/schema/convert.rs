@@ -25,6 +25,7 @@ pub(super) fn convert_value_struct(
     let name = meta.name.to_string();
     Ok(ffier_schema::ValueStruct {
         c_name: r.handle_c_name(&name),
+        lifetime_params: meta.lifetimes.iter().map(ToString::to_string).collect(),
         fields: meta
             .fields
             .iter()
@@ -306,23 +307,15 @@ fn convert_receiver(recv: MetaReceiver) -> ffier_schema::Receiver {
 /// A slice param expanded into `{name}: const elem_c*` + `{name}_len: size_t`.
 fn slice_param(
     name: &str,
-    element: &str,
-    ref_kind: ffier_schema::RefKind,
-    elem_c: &str,
+    element: ffier_schema::TypeRef,
+    c_type: String,
 ) -> ffier_schema::ParamType {
     ffier_schema::ParamType::Slice {
-        element: ffier_schema::TypeRef {
-            type_name: element.to_string(),
-            ref_kind,
-            ref_lifetime: None,
-            type_args: vec![],
-            optional: false,
-            owned: false,
-        },
+        element,
         c_params: vec![
             ffier_schema::CParam {
                 name: name.to_string(),
-                c_type: format!("const {elem_c}*"),
+                c_type,
             },
             ffier_schema::CParam {
                 name: format!("{name}_len"),
@@ -346,33 +339,53 @@ fn convert_param(
             let str_c = format!("{}Str", r.prim_type_pfx);
             slice_param(
                 &p.name.to_string(),
-                "str",
-                ffier_schema::RefKind::Shared,
-                &str_c,
+                ffier_schema::TypeRef {
+                    type_name: "str".to_string(),
+                    ref_kind: ffier_schema::RefKind::Shared,
+                    ref_lifetime: None,
+                    type_args: vec![],
+                    optional: false,
+                    owned: false,
+                    array_len: None,
+                },
+                format!("const {str_c}*"),
             )
         }
         MetaParamKind::ValueSlice(tp) => {
-            // &[T] where T is a primitive → pointer to T array + length.
+            // &[T] where T crosses by value → pointer to T array + length.
+            // The element may be a primitive or a value struct; both resolve to
+            // a by-value C type, so the pointer spelling is the same.
             let elem_ref = r.type_ref_from_tokens(&tp.rust_type)?;
-            let entry = type_registry.get(&elem_ref.type_name).unwrap_or_else(|| {
-                panic!(
-                    "primitive type `{}` not found in type_registry",
-                    elem_ref.type_name
-                )
-            });
-            let elem_c = match &entry.kind {
-                ffier_schema::TypeKind::Primitive { c_type } => c_type.as_str(),
-                _ => panic!(
-                    "expected primitive type for `{}`, got {:?}",
-                    elem_ref.type_name, entry.kind
-                ),
-            };
+            let elem_c = ffier_schema::Library::c_type_of_entry(type_registry, &elem_ref.type_name);
             slice_param(
                 &p.name.to_string(),
-                &elem_ref.type_name,
-                ffier_schema::RefKind::None,
-                elem_c,
+                ffier_schema::TypeRef {
+                    ref_kind: ffier_schema::RefKind::None,
+                    ..elem_ref
+                },
+                format!("const {elem_c}*"),
             )
+        }
+        MetaParamKind::FixedArray {
+            pair: tp,
+            mutable,
+            len,
+            ref_lifetime,
+        } => {
+            // One C parameter. The element ref carries the length and the
+            // borrow, so generators emit `T name[static N]` in C and
+            // `&[T; N]` in Rust from the same record.
+            let mut element = r.type_ref_from_tokens(&tp.rust_type)?;
+            element.ref_kind = if *mutable {
+                ffier_schema::RefKind::Mut
+            } else {
+                ffier_schema::RefKind::Shared
+            };
+            // The borrow's own lifetime, so the client cannot widen it. An
+            // elided lifetime stays `None` and elides on the client side too.
+            element.ref_lifetime = ref_lifetime.as_ref().map(ToString::to_string);
+            element.array_len = Some(*len);
+            ffier_schema::ParamType::FixedArray { element }
         }
         MetaParamKind::ImplTrait {
             trait_name,
@@ -415,6 +428,7 @@ fn self_type_ref(meta: &MetaMethod) -> ffier_schema::TypeRef {
         type_args: vec![],
         optional: false,
         owned: false,
+        array_len: None,
     }
 }
 
