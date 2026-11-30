@@ -12,6 +12,8 @@
   `Return::replaces_self`.
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
+- Generated Rust clients take and return owned strings as `ffi::OwnedStr`,
+  freed through the library, instead of `Box<str>`.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
 

@@ -22,6 +22,10 @@ impl self::Counter {
     pub fn get(&self) -> i32 {
         self.value
     }
+
+    pub fn formatted_value(&self) -> Box<str> {
+        self.value.to_string().into_boxed_str()
+    }
 }
 
 /// A second type that takes a Counter parameter (tests cross-type aliases).

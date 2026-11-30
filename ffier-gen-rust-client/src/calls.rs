@@ -2,11 +2,10 @@
 
 use std::fmt::Write;
 
-use ffier_schema::{CResultConvention, Library, Return, TypeRef};
+use ffier_schema::{CResultConvention, Library, Return};
 
-use crate::abi::optional_value_out_type;
 use crate::error::find_error_dispatch_fns;
-use crate::ffi_traits::{self, TypeRefExt};
+use crate::ffi_traits::TypeRefExt;
 
 const ERR_DECL: &str = "let mut __err: *mut core::ffi::c_void = core::ptr::null_mut();";
 const ERR_ARG: &str = "&mut __err as *mut *mut core::ffi::c_void";
@@ -70,8 +69,6 @@ fn emit_ffi_call_return(
         format!("{ffi_name}({args})")
     };
     let err = |err_type: &str| format!("Err(unsafe {{ {err_type}::from_ffi(__r, __err) }})");
-    // Convert a raw C value into the Rust ok type.
-    let from_c = |tr: &TypeRef, raw: &str| format!("unsafe {{ {} }}", tr.convert_from_c(lib, raw));
     match (ret, receiver_return) {
         (Return::Value(_), Some(receiver_return)) => {
             writeln!(out, "{i}unsafe {{ {} }};", call(&[])).unwrap();
@@ -97,14 +94,14 @@ fn emit_ffi_call_return(
         }
         (Return::Value(tr), None) => {
             writeln!(out, "{i}let __raw = unsafe {{ {} }};", call(&[])).unwrap();
-            writeln!(out, "{i}{}", from_c(tr, "__raw")).unwrap();
+            writeln!(out, "{i}{}", tr.convert_from_c(lib, "__raw")).unwrap();
         }
         (Return::OptionalValue(tr), _) => {
-            let ty_static = optional_value_out_type(tr);
+            let value_type = tr.without_optional();
             writeln!(
                 out,
                 "{i}let mut __out = std::mem::MaybeUninit::<{}>::uninit();",
-                ffi_traits::c_repr(&ty_static, &ffi_traits::token(tr, lib))
+                value_type.c_repr_static(lib)
             )
             .unwrap();
             writeln!(
@@ -114,7 +111,7 @@ fn emit_ffi_call_return(
             )
             .unwrap();
             writeln!(out, "{i}if __is_some {{").unwrap();
-            let value = from_c(&tr.without_optional(), "__out.assume_init()");
+            let value = value_type.convert_from_c(lib, "__out.assume_init()");
             writeln!(out, "{i}    Some({value})").unwrap();
             writeln!(out, "{i}}} else {{").unwrap();
             writeln!(out, "{i}    None").unwrap();
@@ -157,7 +154,7 @@ fn emit_ffi_call_return(
                     let (error_result_fn, _) = find_error_dispatch_fns(lib);
                     writeln!(out, "{i}let __raw = unsafe {{ {} }};", call(&[ERR_ARG])).unwrap();
                     writeln!(out, "{i}if !__raw.is_null() {{").unwrap();
-                    writeln!(out, "{i}    Ok({})", from_c(ok_tr, "__raw")).unwrap();
+                    writeln!(out, "{i}    Ok({})", ok_tr.convert_from_c(lib, "__raw")).unwrap();
                     writeln!(out, "{i}}} else {{").unwrap();
                     writeln!(
                         out,
@@ -181,7 +178,7 @@ fn emit_ffi_call_return(
                     )
                     .unwrap();
                     writeln!(out, "{i}if __r == 0 {{").unwrap();
-                    let value = from_c(ok_tr, "__result.assume_init()");
+                    let value = ok_tr.convert_from_c(lib, "__result.assume_init()");
                     writeln!(out, "{i}    Ok({value})").unwrap();
                     writeln!(out, "{i}}} else {{").unwrap();
                     writeln!(out, "{i}    {}", err(err_type)).unwrap();
@@ -191,12 +188,12 @@ fn emit_ffi_call_return(
                     // Presence flag plus a separate value out-param: `Ok(None)`
                     // leaves the value buffer untouched, and errors write only
                     // `err_out`.
-                    let ty_static = optional_value_out_type(ok_tr);
+                    let value_type = ok_tr.without_optional();
                     writeln!(out, "{i}let mut __result_is_some = false;").unwrap();
                     writeln!(
                         out,
                         "{i}let mut __result = core::mem::MaybeUninit::<{}>::uninit();",
-                        ffi_traits::c_repr(&ty_static, &ffi_traits::token(ok_tr, lib))
+                        value_type.c_repr_static(lib)
                     )
                     .unwrap();
                     writeln!(
@@ -211,7 +208,7 @@ fn emit_ffi_call_return(
                     .unwrap();
                     writeln!(out, "{i}if __r == 0 {{").unwrap();
                     writeln!(out, "{i}    if __result_is_some {{").unwrap();
-                    let value = from_c(&ok_tr.without_optional(), "__result.assume_init()");
+                    let value = value_type.convert_from_c(lib, "__result.assume_init()");
                     writeln!(out, "{i}        Ok(Some({value}))").unwrap();
                     writeln!(out, "{i}    }} else {{").unwrap();
                     writeln!(out, "{i}        Ok(None)").unwrap();
