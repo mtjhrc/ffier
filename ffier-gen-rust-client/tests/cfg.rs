@@ -1,5 +1,5 @@
 use ffier_gen_rust_client::generate;
-use ffier_schema::{Cfg, Library};
+use ffier_schema::{CResultConvention, Cfg, Library, ParamType, Return, TypeRef};
 use serde_json::{Value, json};
 
 fn method(name: &str, cfg: Option<Cfg>, windows_param: bool, index: Option<usize>) -> Value {
@@ -59,6 +59,7 @@ fn schema() -> Library {
         "prefix": "probe",
         "type_registry": {
             "i32": {"kind": {"primitive": {"c_type": "int32_t"}}},
+            "str": {"kind": {"string": {"c_name": "ProbeStr"}}, "bless": "str"},
             "*mut core::ffi::c_void": {"kind": {"primitive": {"c_type": "void*"}}},
             "BorrowedHandle": {
                 "kind": {"alias": {"alias_of": "*mut core::ffi::c_void"}},
@@ -100,4 +101,62 @@ fn platform_wrappers_keep_platform_guards_in_dynamic_clients() {
     let source = generate(&schema());
     assert!(source.contains("#[cfg(windows)]\npub struct WindowsOwner"));
     assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
+}
+
+#[test]
+fn boxed_transfers_are_rejected_in_gated_signatures() {
+    const DIAGNOSTIC: &str = "ffier: Box<str> transfers are unsupported in Rust client bindings";
+    type Change = fn(&mut Library, TypeRef);
+
+    let baseline = schema();
+    let owned: TypeRef = serde_json::from_value(json!({"type": "str", "owned": true})).unwrap();
+    let check = |label: &str, library: &Library| {
+        let source = generate(library);
+        assert!(source.contains(DIAGNOSTIC), "{label} lacks diagnostic");
+        assert!(
+            !source.replace(DIAGNOSTIC, "").contains("Box<str>"),
+            "{label} still emits Box<str>"
+        );
+        assert!(source.contains("#[cfg(target_os = \"windows\")]\npub fn windows_free("));
+        assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
+    };
+
+    let cases: [(&str, Change); 4] = [
+        ("library parameter", |lib, ty| {
+            lib.free_functions[0].params[0].param_type = ParamType::Regular(ty);
+        }),
+        ("library return", |lib, ty| {
+            lib.free_functions[0].ret = Return::Value(ty);
+        }),
+        ("callback parameter", |lib, ty| {
+            lib.traits[1].methods[0].params[0].param_type = ParamType::Regular(ty);
+        }),
+        ("callback return", |lib, ty| {
+            lib.traits[1].methods[0].ret = Return::Value(ty);
+        }),
+    ];
+    for (label, change) in cases {
+        let mut library = baseline.clone();
+        change(&mut library, owned.clone());
+        check(label, &library);
+    }
+
+    for (label, c_convention) in [
+        ("fallible return", CResultConvention::OutParam),
+        (
+            "fallible optional return",
+            CResultConvention::OptionalValueOutParam,
+        ),
+    ] {
+        let mut library = baseline.clone();
+        library.free_functions[0].ret = Return::Result {
+            ok: Some(TypeRef {
+                optional: c_convention == CResultConvention::OptionalValueOutParam,
+                ..owned.clone()
+            }),
+            err_type: "ProbeError".into(),
+            c_convention,
+        };
+        check(label, &library);
+    }
 }

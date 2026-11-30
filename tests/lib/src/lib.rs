@@ -431,11 +431,6 @@ impl Widget {
         self.name = name.unwrap_or("widget").to_owned();
     }
 
-    /// Get an owned copy of the name.
-    pub fn owned_name(&self) -> Box<str> {
-        self.name.clone().into_boxed_str()
-    }
-
     /// Add a permission flag to the widget's permissions and return the result.
     pub fn add_permission(&self, base: Permissions, flag: Permissions) -> Permissions {
         base | flag

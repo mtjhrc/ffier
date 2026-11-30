@@ -4,6 +4,8 @@ use std::fmt::Write;
 
 use ffier_schema::{Library, Method, ParamType, Receiver, Return};
 
+use crate::ffi_traits::{TypeRefExt, client_return_type};
+
 pub(super) fn format_receiver(m: &Method) -> String {
     let lifetime = m
         .receiver_lifetime
@@ -22,7 +24,7 @@ pub(super) fn format_receiver(m: &Method) -> String {
 pub(super) fn plain_return_type(ret: &Return, lib: &Library) -> String {
     match ret {
         Return::Void => String::new(),
-        _ => format!(" -> {}", ret.to_rust_type(&lib.type_registry)),
+        _ => format!(" -> {}", client_return_type(ret, lib)),
     }
 }
 
@@ -71,9 +73,9 @@ pub(super) fn lifetime_generics(lifetimes: &[String]) -> String {
 
 pub(super) fn format_param_sig(p: &ffier_schema::Param) -> String {
     match &p.param_type {
-        ParamType::Regular(tr) => format!("{}: {}", p.name, tr.to_rust_type()),
+        ParamType::Regular(tr) => format!("{}: {}", p.name, tr.client_rust_type()),
         ParamType::Slice { element, .. } => {
-            format!("{}: &[{}]", p.name, element.to_rust_type())
+            format!("{}: &[{}]", p.name, element.client_rust_type())
         }
         ParamType::ImplTrait {
             trait_name,

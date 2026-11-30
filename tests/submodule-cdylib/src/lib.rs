@@ -107,6 +107,18 @@ mod tests {
     }
 
     #[test]
+    fn counter_owned_string_outlives_handle() {
+        unsafe {
+            let c = subtest_counter_new();
+            subtest_counter_increment(c);
+            let value = subtest_counter_formatted_value(c);
+            subtest_counter_destroy(c);
+            assert_eq!(value.as_bytes(), b"1");
+            subtest_str_free(value);
+        }
+    }
+
+    #[test]
     fn doubler_works() {
         unsafe {
             let c = subtest_counter_new();
