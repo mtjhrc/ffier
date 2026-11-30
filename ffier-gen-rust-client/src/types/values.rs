@@ -6,7 +6,9 @@ use std::fmt::Write;
 use ffier_schema::Library;
 
 use crate::cfg::emit_cfg_attr;
-use crate::ffi_traits::emit_conversions;
+use crate::ffi_traits::TypeRefExt;
+
+use super::emit_conversions;
 
 /// Emit fixed-layout value structs, dependencies first so nested structs are
 /// already declared when used as inline fields.
@@ -50,7 +52,7 @@ pub(crate) fn emit_value_structs(out: &mut String, lib: &Library) {
         writeln!(out, "#[derive(Debug, Clone, Copy)]").unwrap();
         writeln!(out, "pub struct {} {{", value.name).unwrap();
         for field in &value.fields {
-            let ty = field.type_ref.to_rust_type();
+            let ty = field.type_ref.client_rust_type();
             writeln!(out, "    pub {}: {},", field.name, ty).unwrap();
         }
         writeln!(out, "}}").unwrap();

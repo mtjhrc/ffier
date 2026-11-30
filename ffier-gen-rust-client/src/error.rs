@@ -5,6 +5,7 @@ use std::fmt::Write;
 use ffier_schema::{ErrorType, ErrorVariant, ErrorVariantData, ImplementableTrait, Library};
 
 use crate::ffi::{SymbolInfo, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
+use crate::ffi_traits::TypeRefExt;
 
 fn fieldless_variant_syntax(variant: &ErrorVariant) -> Option<String> {
     match &variant.data {
@@ -65,9 +66,8 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             // The field type in the schema is the owned type (e.g. Box<str>),
             // but the getter borrows — return &str for Box<str>, etc.
             let borrow_ref = type_ref.as_borrowed();
-            let borrow_ty = borrow_ref.to_rust_type();
-            let borrow_ty_static = borrow_ref.to_rust_type_static();
-            let c_repr = crate::ffi_traits::c_repr(&borrow_ty_static, crate::ffi_traits::TOKEN);
+            let borrow_ty = borrow_ref.client_rust_type();
+            let c_repr = borrow_ref.c_repr_static(lib);
             writeln!(out, "    pub fn {getter_name}(&self) -> {borrow_ty} {{").unwrap();
             writeln!(
                 out,
@@ -81,12 +81,8 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             .unwrap();
             writeln!(
                 out,
-                "        unsafe {{ {} }}",
-                crate::ffi_traits::from_c(
-                    &borrow_ty,
-                    crate::ffi_traits::TOKEN,
-                    "__buf.assume_init()"
-                )
+                "        {}",
+                borrow_ref.convert_from_c(lib, "__buf.assume_init()")
             )
             .unwrap();
             writeln!(out, "    }}").unwrap();

@@ -431,11 +431,6 @@ impl Widget {
         self.name = name.unwrap_or("widget").to_owned();
     }
 
-    /// Get an owned copy of the name.
-    pub fn owned_name(&self) -> Box<str> {
-        self.name.clone().into_boxed_str()
-    }
-
     /// Add a permission flag to the widget's permissions and return the result.
     pub fn add_permission(&self, base: Permissions, flag: Permissions) -> Permissions {
         base | flag
@@ -1783,6 +1778,18 @@ pub fn clone_fd(fd: BorrowedFd<'_>) -> Result<OwnedFd, TestError> {
         .map_err(|_| TestError::InvalidInput())
 }
 
+/// Return an owned string; the caller frees it through this library.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_owned(text: &str) -> Box<str> {
+    text.into()
+}
+
+/// Take back an owned string this library returned, and return a new one.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_append(text: Box<str>, suffix: &str) -> Box<str> {
+    format!("{text}{suffix}").into()
+}
+
 pub mod optional_api {
     // The cfg predicate is passed via ffier::export(cfg = "...") so the proc
     // macro emits metadata unconditionally while gating the generated code.
@@ -2156,6 +2163,8 @@ ffier::library_definition!("ft", library_tag = 1,
     fn categorizable_value,
     #[cfg(unix)]
     fn clone_fd,
+    fn str_owned,
+    fn str_append,
     fn event_sequence,
     fn event_payload_code,
     fn event_bump_payload_code,

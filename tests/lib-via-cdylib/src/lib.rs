@@ -789,6 +789,16 @@ mod tests {
         assert!(matches!(err, TestError::InvalidInput()));
     }
 
+    /// Owned strings the library allocated: dropped through the library, or
+    /// passed back to it.
+    #[test]
+    fn owned_strings_round_trip() {
+        init();
+        let longer = str_append(str_owned("plane"), "s");
+        assert_eq!(&*longer, "planes");
+        assert_eq!(longer.to_string(), "planes");
+    }
+
     #[test]
     fn value_struct_optional_return_round_trip() {
         init();
