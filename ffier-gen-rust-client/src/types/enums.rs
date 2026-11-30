@@ -5,7 +5,8 @@ use std::fmt::Write;
 use ffier_schema::{EnumType, Library, TypeKind};
 
 use crate::cfg::emit_cfg_attr;
-use crate::ffi_traits::emit_conversions;
+
+use super::emit_conversions;
 
 pub(crate) fn emit_enum_type(out: &mut String, en: &EnumType, lib: &Library) {
     let entry = lib.type_entry(&en.name).unwrap();

@@ -26,12 +26,9 @@ pub(super) fn symbol_to_variant(c_name: &str) -> String {
 }
 
 /// Emit shared metadata and the feature-selected loading API.
-pub(crate) fn emit_symbol_api(
-    out: &mut String,
-    symbols: &[SymbolInfo],
-    handle_allocator: Option<&str>,
-) {
+pub(crate) fn emit_symbol_api(out: &mut String, symbols: &[SymbolInfo], always_loaded: &[String]) {
     out.push_str("/// FFI symbol loading and client configuration.\npub mod ffi {\n");
+    out.push_str("pub use super::__ffier_owned::OwnedStr;\n");
 
     // Resolve ABI types in the library API's scope, separate from loader types
     // such as Symbol and LoadError, which may also be user-defined type names.
@@ -300,7 +297,10 @@ impl From<libloading::Error> for LoadError {
 /// Load requested symbols from this client's configured source, skipping
 /// initialized caches and returning the first failure. Without a setter call,
 /// uses the process-global namespace on Unix or the current executable on Windows.
-/// A client with any exported vtable also loads the library's shared handle allocator.
+/// It also loads what the client calls without being asked: the free function
+/// for owned strings, which their `Drop` calls, and, for a client with any
+/// exported vtable, the shared handle allocator. A dropped value then never
+/// looks a symbol up, and cannot fail to free.
 /// With `ffier-strong`, ignores the symbols and always succeeds.
 pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
     #[cfg(feature = "ffier-strong")]
@@ -313,7 +313,7 @@ pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
         __ffier_with_library(|lib| {
 "#,
     );
-    if let Some(name) = handle_allocator {
+    for name in always_loaded {
         let variant = symbol_to_variant(name);
         writeln!(out, "            Symbol::{variant}.__load(lib)?;").unwrap();
     }

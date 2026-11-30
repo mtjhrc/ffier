@@ -1,5 +1,5 @@
 use ffier_gen_rust_client::generate;
-use ffier_schema::{Cfg, Library};
+use ffier_schema::{CResultConvention, Cfg, Library, ParamType, Return, TypeRef};
 use serde_json::{Value, json};
 
 fn method(name: &str, cfg: Option<Cfg>, windows_param: bool, index: Option<usize>) -> Value {
@@ -59,6 +59,7 @@ fn schema() -> Library {
         "prefix": "probe",
         "type_registry": {
             "i32": {"kind": {"primitive": {"c_type": "int32_t"}}},
+            "str": {"kind": {"string": {"c_name": "ProbeStr"}}, "bless": "str"},
             "*mut core::ffi::c_void": {"kind": {"primitive": {"c_type": "void*"}}},
             "BorrowedHandle": {
                 "kind": {"alias": {"alias_of": "*mut core::ffi::c_void"}},
@@ -100,4 +101,72 @@ fn platform_wrappers_keep_platform_guards_in_dynamic_clients() {
     let source = generate(&schema());
     assert!(source.contains("#[cfg(windows)]\npub struct WindowsOwner"));
     assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
+}
+
+/// A string the library allocated crosses as `ffi::OwnedStr`, which frees it
+/// through the library: the client never rebuilds a `Box<str>` its own
+/// allocator would free.
+#[test]
+fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
+    type Change = fn(&mut Library, TypeRef);
+
+    let baseline = schema();
+    let uses = |source: &str| source.matches("ffi::OwnedStr").count();
+    let baseline_uses = uses(&generate(&baseline));
+    let owned: TypeRef = serde_json::from_value(json!({"type": "str", "owned": true})).unwrap();
+    let check = |label: &str, library: &Library| {
+        let source = generate(library);
+        assert!(
+            uses(&source) > baseline_uses,
+            "{label} does not use ffi::OwnedStr"
+        );
+        assert!(!source.contains("Box<str>"), "{label} still emits Box<str>");
+        assert!(
+            !source.contains("compile_error!(\"ffier: an "),
+            "{label} is rejected"
+        );
+        assert!(source.contains("#[cfg(target_os = \"windows\")]\npub fn windows_free("));
+        assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
+    };
+
+    let cases: [(&str, Change); 4] = [
+        ("library parameter", |lib, ty| {
+            lib.free_functions[0].params[0].param_type = ParamType::Regular(ty);
+        }),
+        ("library return", |lib, ty| {
+            lib.free_functions[0].ret = Return::Value(ty);
+        }),
+        ("callback parameter", |lib, ty| {
+            lib.traits[1].methods[0].params[0].param_type = ParamType::Regular(ty);
+        }),
+        ("callback return", |lib, ty| {
+            lib.traits[1].methods[0].ret = Return::Value(ty);
+        }),
+    ];
+    for (label, change) in cases {
+        let mut library = baseline.clone();
+        change(&mut library, owned.clone());
+        check(label, &library);
+    }
+
+    let fallible = |optional, c_convention| {
+        let mut library = baseline.clone();
+        library.free_functions[0].ret = Return::Result {
+            ok: Some(TypeRef {
+                optional,
+                ..owned.clone()
+            }),
+            err_type: "ProbeError".into(),
+            c_convention,
+        };
+        library
+    };
+    check(
+        "fallible return",
+        &fallible(false, CResultConvention::OutParam),
+    );
+    // `Option<ffi::OwnedStr>` has no conversion: reject it by name.
+    let source = generate(&fallible(true, CResultConvention::OptionalValueOutParam));
+    assert!(source.contains("ffier: an optional owned string is unsupported"));
+    assert!(!source.contains("Box<str>"));
 }

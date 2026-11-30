@@ -1,6 +1,6 @@
 //! Shared C ABI parameters, return types, and out-parameters.
 
-use ffier_schema::{AbiOutParam, AbiReturn, Library, Param, ParamType, Return, TypeRef};
+use ffier_schema::{AbiOutParam, AbiReturn, Library, Param, ParamType, Return};
 
 use crate::ffi_traits::TypeRefExt;
 
@@ -45,14 +45,6 @@ pub(crate) fn push_return_and_out_params(
         AbiReturn::Handle(_) => " -> *mut core::ffi::c_void".to_string(),
         AbiReturn::FfierResult => " -> ffier::FfierResult".to_string(),
     }
-}
-
-/// Rust type rendering for an optional-value out-param.
-///
-/// The schema marks the ok type `optional` so generated wrapper signatures can
-/// say `Option<T>`, but the C out-param is a bare `T`.
-pub(crate) fn optional_value_out_type(tr: &TypeRef) -> String {
-    tr.without_optional().to_rust_type_static()
 }
 
 /// Append the extern params for a list of schema params. A slice expands to

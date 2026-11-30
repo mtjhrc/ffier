@@ -186,7 +186,7 @@ pub(crate) fn emit_trait_impl(
     .unwrap();
     writeln!(
         out,
-        "            unsafe {{ drop(<{}{} as ffier::FromC<{TOKEN}>>::from_c(raw)) }};",
+        "            unsafe {{ drop(<{}{} as ffier::ClientHandle<{TOKEN}>>::from_raw(raw)) }};",
         ti.struct_name,
         if ti.struct_lifetime_args.is_empty() {
             String::new()

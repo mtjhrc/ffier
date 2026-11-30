@@ -208,6 +208,15 @@ pub fn generate(lib: &Library) -> String {
         emit_extern_fns(&mut out, &alloc_fns, None, &mut symbols);
     }
 
+    // Owned strings the library allocates: freed only through it.
+    let owned_free_fns = vec![extern_fn_private(
+        &format!("{}_str_free", lib.prefix),
+        vec!["value: ffier::FfierBytes".to_string()],
+        String::new(),
+    )];
+    emit_extern_fns(&mut out, &owned_free_fns, None, &mut symbols);
+    emit_owned_types(&mut out, &lib.prefix);
+
     // 3. Implementable traits
     // Build trait defaults map: trait_name → vec of defaulted methods
     let mut trait_defaults: HashMap<String, Vec<&Method>> = HashMap::new();
@@ -268,8 +277,74 @@ pub fn generate(lib: &Library) -> String {
 
     // 6. Namespaced loading/configuration API and symbol caches.
     if !symbols.is_empty() {
-        emit_symbol_api(&mut out, &symbols, handle_allocator.as_deref());
+        // Loaded with every `require`: an owned string's `Drop` and callback
+        // boxing call these without the caller naming them.
+        let always_loaded: Vec<String> = std::iter::once(format!("{}_str_free", lib.prefix))
+            .chain(handle_allocator.clone())
+            .collect();
+        emit_symbol_api(&mut out, &symbols, &always_loaded);
     }
 
     rustfmt(&out)
+}
+
+/// The client's owner for a string the library allocated: it frees it through
+/// the library, never with the client's own allocator.
+fn emit_owned_types(out: &mut String, prefix: &str) {
+    writeln!(out, "#[doc(hidden)]").unwrap();
+    writeln!(out, "pub mod __ffier_owned {{").unwrap();
+    out.push_str(&format!(
+        r#"
+/// An owned string the library allocated. Dropping it frees it through the
+/// library; passing it to a library function hands it back.
+pub struct OwnedStr(ffier::FfierBytes);
+
+// SAFETY: it owns plain bytes, freed through the library's thread-safe
+// allocator.
+unsafe impl Send for OwnedStr {{}}
+unsafe impl Sync for OwnedStr {{}}
+
+impl core::ops::Deref for OwnedStr {{
+    type Target = str;
+    fn deref(&self) -> &str {{
+        // SAFETY: the library returned these bytes as a string.
+        unsafe {{ self.0.as_str_unchecked() }}
+    }}
+}}
+
+impl Drop for OwnedStr {{
+    fn drop(&mut self) {{
+        unsafe {{ super::{prefix}_str_free(self.0) }}
+    }}
+}}
+
+impl core::fmt::Debug for OwnedStr {{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
+        core::fmt::Debug::fmt(&**self, f)
+    }}
+}}
+
+impl core::fmt::Display for OwnedStr {{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
+        f.write_str(self)
+    }}
+}}
+
+impl ffier::FfiType<super::{TOKEN}> for OwnedStr {{
+    type CRepr = ffier::FfierBytes;
+}}
+impl ffier::IntoC<super::{TOKEN}> for OwnedStr {{
+    fn into_c(self) -> ffier::FfierBytes {{
+        core::mem::ManuallyDrop::new(self).0
+    }}
+}}
+impl ffier::FromC<super::{TOKEN}> for OwnedStr {{
+    unsafe fn from_c(repr: ffier::FfierBytes) -> Self {{
+        Self(repr)
+    }}
+}}
+"#
+    ));
+    writeln!(out, "}}").unwrap();
+    writeln!(out).unwrap();
 }
