@@ -32,6 +32,7 @@ pub(crate) fn emit_symbol_api(
     handle_allocator: Option<&str>,
 ) {
     out.push_str("/// FFI symbol loading and client configuration.\npub mod ffi {\n");
+    out.push_str("pub use super::__ffier_owned::OwnedStr;\n");
 
     // Resolve ABI types in the library API's scope, separate from loader types
     // such as Symbol and LoadError, which may also be user-defined type names.
