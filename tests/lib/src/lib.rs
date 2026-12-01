@@ -190,6 +190,12 @@ impl Widget {
         }
     }
 
+    /// Rust-only: `Vec<String>` has no C form, so the method is skipped.
+    #[cfg_attr(feature = "ffi", ffier(skip))]
+    pub fn tag_list(&self) -> Vec<String> {
+        self.tags.split(',').map(str::to_owned).collect()
+    }
+
     /// Create a widget with a given name.
     pub fn with_name(name: &str) -> Self {
         Widget {
