@@ -34,7 +34,17 @@ pub(crate) fn emit_free_function(
     )
     .unwrap();
 
-    emit_call_body(out, &f.ffi_name, None, &f.params, &f.ret, "    ", lib, None);
+    emit_call_body(
+        out,
+        &f.ffi_name,
+        None,
+        None,
+        &f.params,
+        &f.ret,
+        "    ",
+        lib,
+        None,
+    );
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
 }

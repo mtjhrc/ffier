@@ -60,6 +60,20 @@ pub(super) fn emit_dynlookup_shim(
     .unwrap();
     writeln!(out, "}}").unwrap();
 
+    // Resolve the symbol without calling it. A wrapper does this before it
+    // gives up ownership of any argument, so a missing symbol panics while the
+    // caller still owns everything it passed.
+    emit_cfg_attr(out, cfg);
+    writeln!(out, "#[cfg(not(feature = \"ffier-strong\"))]").unwrap();
+    writeln!(out, "#[allow(non_snake_case, dead_code)]").unwrap();
+    writeln!(out, "fn {name}__resolve() {{").unwrap();
+    writeln!(
+        out,
+        "    let _ = ffi::__ffier_symbol(ffi::Symbol::{variant}, &ffi::__symbols::{upper});"
+    )
+    .unwrap();
+    writeln!(out, "}}").unwrap();
+
     symbols.push(SymbolInfo {
         c_name: name.clone(),
         upper: upper.clone(),
