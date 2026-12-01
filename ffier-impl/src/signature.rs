@@ -405,6 +405,32 @@ pub(crate) fn parse_method_sig(
         ));
     }
 
+    // An `unsafe fn`'s contract cannot be expressed by the generated C or Rust
+    // API, which would call it from safe code. A raw-handle method is the
+    // exception: it receives a raw pointer, so it must be `unsafe`, and only the
+    // bridge calls it, with a handle it has checked.
+    match (sig.unsafety.is_some(), raw_handle) {
+        (true, false) => {
+            return Err(syn::Error::new_spanned(
+                sig.unsafety,
+                format!(
+                    "ffier cannot export `unsafe fn {name}`: the generated C and Rust APIs \
+                     cannot carry its safety contract"
+                ),
+            ));
+        }
+        (false, true) => {
+            return Err(syn::Error::new_spanned(
+                &sig.ident,
+                format!(
+                    "raw_handle method `{name}` must be an `unsafe fn`: it receives a raw \
+                     handle pointer"
+                ),
+            ));
+        }
+        _ => {}
+    }
+
     if returns_self && self_ty.is_none() {
         return Err(syn::Error::new_spanned(
             &sig.ident,

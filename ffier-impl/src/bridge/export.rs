@@ -318,9 +318,18 @@ pub(super) fn generate_trait_impl_bridge(
         let converted_args = &cp.converted_args;
 
         let base_call = if m.raw_handle() {
+            // The borrow validates the handle (null, initialized, type tag)
+            // before the raw method reads it as a `#struct_path` handle.
+            let check = borrow_from_handle(&quote! { #struct_path }, false, lib_crate);
             quote! {
-                <#struct_path as #trait_path>::#method_name(
-                    handle as *const ffier::FfierHandle<#struct_path> #(, #converted_args)*)
+                {
+                    #check
+                    let _ = obj;
+                    unsafe {
+                        <#struct_path as #trait_path>::#method_name(
+                            handle as *const ffier::FfierHandle<#struct_path> #(, #converted_args)*)
+                    }
+                }
             }
         } else {
             let borrow = borrow_from_handle(&quote! { #struct_path }, m.is_mut(), lib_crate);

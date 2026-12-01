@@ -3,7 +3,7 @@
 #[ffier::export]
 pub trait RawLifetime {
     #[ffier(index = 0, raw_handle)]
-    fn retain<'a>(_data: &'a [u8])
+    unsafe fn retain<'a>(_data: &'a [u8])
     where
         'a: 'static,
         Self: Sized;
