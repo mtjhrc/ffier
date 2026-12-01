@@ -26,6 +26,14 @@ static void assert_ft_str_eq(FtStr s, const char* expected) {
     assert(memcmp(s.data, expected, s.len) == 0);
 }
 
+/* A `&mut` foreign handle is the handle itself, as for a local `&mut`. */
+void foreign_mut_param_mutates_in_place(void) {
+    FlForeignItem item = ft_create_foreign_item(FT_STR("original"), 10);
+    ft_double_foreign_item_score(item);
+    assert(ft_read_foreign_item_score(item) == 20);
+    assert(ft_consume_foreign_item(item) == 20);
+}
+
 /* ===================================================================== */
 /* Fixed-layout value structs                                            */
 /* ===================================================================== */
@@ -1165,6 +1173,10 @@ static void abort_case(const char* name) {
         ft_widget_get_count(NULL);
     } else if (strcmp(name, "null-borrow") == 0) {
         ft_widget_read_gadget(ft_widget_new(), NULL);
+    } else if (strcmp(name, "foreign-mut-replaced") == 0) {
+        /* The callee replaces the wrapper, which frees `item`. */
+        FlForeignItem item = ft_create_foreign_item(FT_STR("original"), 10);
+        ft_replace_foreign_item(item, 42);
     } else {
         assert(!"unknown abort case");
     }
@@ -1174,7 +1186,7 @@ static const char* const g_abort_cases[] = {
     "consume-wrong-type", "payload-code-only", "code-mismatch", "wrong-error-type",
     "other-tag-code-only", "unknown-code-only", "null-handle-without-error",
     "success-with-error", "borrow-wrong-type", "borrow-mut-wrong-type",
-    "trait-impl-wrong-receiver", "null-receiver", "null-borrow",
+    "trait-impl-wrong-receiver", "null-receiver", "null-borrow", "foreign-mut-replaced",
 };
 
 #ifndef _WIN32
@@ -1348,6 +1360,9 @@ int main(int argc, char** argv) {
     RUN_TEST(value_struct_optional_pointer_params);
     RUN_TEST(null_err_out_is_a_valid_caller_choice);
     RUN_TEST(value_struct_result_return_only);
+
+    printf("\n[foreign handles]\n");
+    RUN_TEST(foreign_mut_param_mutates_in_place);
 
     printf("\n[destroy]\n");
     RUN_TEST(destroy_handle);

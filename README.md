@@ -57,6 +57,25 @@ ffier::library_definition!("mylib", library_tag = 1,
 );
 ```
 
+#### Items in submodules and other crates
+
+ffier's metadata names an exported item through the root of the crate that
+defines it. An item in a submodule is registered by its path
+(`crate::api::Widget = 3`). When `library_definition!` lives in *another*
+crate, the defining crate must also re-export the item at its root with
+`#[ffier::reexport]`, which forwards ffier's definition-site helpers along with
+it:
+
+```rust
+// In the defining crate's lib.rs
+#[cfg(feature = "ffi")]
+#[ffier::reexport]
+pub use self::virtio::block::DiskFormat;
+```
+
+Without it, `library_definition!` fails with an error such as
+`cannot find _ffier_disk_format in $crate`.
+
 ### 2. Generate bridge code
 
 The bridge can be generated locally (same crate) or from a separate cdylib:

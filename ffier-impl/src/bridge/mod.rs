@@ -13,6 +13,7 @@ use crate::meta::{
     MetaMethod, MetaParamKind, MetaTraitImpl, MetaValueStruct, cfg_predicate_attr, peek_meta_field,
     peek_meta_tag,
 };
+use crate::types::PRIMITIVES;
 
 mod builtins;
 mod dispatch;
@@ -35,7 +36,7 @@ use export::{
     generate_exportable_bridge, generate_free_fn_bridge, generate_implementable_bridge,
     generate_trait_impl_bridge,
 };
-use schema::emit_json;
+use schema::{TypeChecks, emit_json};
 
 /// Wrap a multi-item token stream in `#[cfg(PRED)] const _: () = { ... };`
 /// so all items are gated as a unit. Returns `code` unchanged if `cfg_attr`
@@ -356,10 +357,20 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         .map(|meta| meta.name.to_string())
         .collect();
 
+    // All items share the prefix used for schema names and shared C functions.
+    let first_prefix = items
+        .first()
+        .map(|item| peek_meta_field(item, "prefix"))
+        .unwrap_or_default();
+    let type_checks = match TypeChecks::new(&items, &first_prefix, primitives_prefix.as_deref()) {
+        Ok(checks) => checks,
+        Err(error) => return error.to_compile_error(),
+    };
+
     // Borrowed handles cannot be returned. A method that always exists gets
     // the syntactic error with the clearer message; every method also gets a
     // type-level assertion, gated by its cfg, that no type alias can hide.
-    let mut borrowed_return_asserts = Vec::new();
+    let mut type_assertions = Vec::new();
     {
         let local_token = crate::ffi_traits::token_of(&lib_crate);
         let mut check = |owner: Option<&dyn std::fmt::Display>,
@@ -374,15 +385,22 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
                 {
                     return Some(error);
                 }
-                if let Some(assert) = crate::return_shape::assert_no_borrowed_handle_return(
-                    owner,
-                    m,
-                    &handle_types,
-                    &value_types,
-                    &local_token,
-                ) {
-                    let owner_cfg = cfg_predicate_attr(owner_cfg);
-                    borrowed_return_asserts.push(quote! { #owner_cfg #assert });
+                let owner_cfg = cfg_predicate_attr(owner_cfg);
+                for assertion in [
+                    crate::return_shape::assert_no_borrowed_handle_return(
+                        owner,
+                        m,
+                        &handle_types,
+                        &value_types,
+                        &local_token,
+                    ),
+                    type_checks.method(m),
+                    crate::c_abi::assert_foreign_method(m, &local_token),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    type_assertions.push(quote! { #owner_cfg #assertion });
                 }
             }
             None
@@ -445,11 +463,6 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             .filter_map(|item| syn::parse2::<MetaBitflags>(item.clone()).ok())
             .map(|meta| meta.name.to_string())
             .collect();
-        const FFI_SCALARS: &[&str] = &[
-            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize",
-            "bool",
-        ];
-
         for item in &value_structs {
             let meta: MetaValueStruct = match syn::parse2(item.clone()) {
                 Ok(meta) => meta,
@@ -469,7 +482,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                let supported = FFI_SCALARS.contains(&type_name.as_str())
+                let supported = PRIMITIVES.contains(&type_name.as_str())
                     || enum_names.contains(&type_name)
                     || bitflags_names.contains(&type_name)
                     || value_names.contains(&type_name);
@@ -482,6 +495,10 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
                          bitflags, or value struct"
                     );
                     return quote! { compile_error!(#msg); };
+                }
+                if let Some(assertion) = type_checks.field(field) {
+                    let cfg = cfg_predicate_attr(meta.cfg_predicate.as_ref());
+                    type_assertions.push(quote! { #cfg #assertion });
                 }
             }
         }
@@ -514,6 +531,9 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             let name = meta.name.to_string();
             if let Some(err) = check_tag(meta.type_tag, &name, &format!("{name} = N")) {
                 return err;
+            }
+            if let Some(assertion) = type_checks.error(&meta) {
+                type_assertions.push(assertion);
             }
         }
 
@@ -663,20 +683,6 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         ));
     }
 
-    // Extract prefix from any item for shared types (all items share the same prefix)
-    let first_prefix = errors
-        .iter()
-        .chain(exportables.iter())
-        .chain(implementables.iter())
-        .chain(trait_impls.iter())
-        .chain(enum_constants.iter())
-        .chain(bitflags_constants.iter())
-        .chain(value_structs.iter())
-        .chain(free_fns.iter())
-        .next()
-        .map(|item| peek_meta_field(item, "prefix"))
-        .unwrap_or_default();
-
     // Debug utility: exported function to inspect a handle's type tag and name.
     let debug_fn = {
         let debug_fn_name = format_ident!("{first_prefix}_debug_handle_type");
@@ -801,6 +807,6 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
 
         #str_free_fn
 
-        #(#borrowed_return_asserts)*
+        #(#type_assertions)*
     }
 }
