@@ -99,9 +99,30 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
         writeln!(out).unwrap();
     }
 
-    // Fieldless variants mirror the native enum. Payload variants retain
-    // their native handle, including variants with opaque payloads.
+    // A code these bindings do not know, from a newer library. It keeps the
+    // library's handle, so forwarding it hands the same error back.
+    let unknown_name = format!("{}Unknown", err.name);
+    writeln!(
+        out,
+        "/// An error code these bindings do not know: the library is newer."
+    )
+    .unwrap();
     writeln!(out, "#[derive(Debug)]").unwrap();
+    writeln!(out, "pub struct {unknown_name} {{").unwrap();
+    writeln!(out, "    code: u32,").unwrap();
+    writeln!(out, "    handle: {handle_name},").unwrap();
+    writeln!(out, "}}").unwrap();
+    writeln!(out, "impl {unknown_name} {{").unwrap();
+    writeln!(out, "    /// The library's variant code.").unwrap();
+    writeln!(out, "    pub fn code(&self) -> u32 {{ self.code }}").unwrap();
+    writeln!(out, "}}").unwrap();
+    writeln!(out).unwrap();
+
+    // Fieldless variants mirror the native enum. Payload variants retain
+    // their native handle, including variants with opaque payloads. The enum
+    // is non-exhaustive so the library can add variants compatibly.
+    writeln!(out, "#[derive(Debug)]").unwrap();
+    writeln!(out, "#[non_exhaustive]").unwrap();
     writeln!(out, "pub enum {} {{", err.name).unwrap();
     for v in &err.variants {
         if let Some(syntax) = fieldless_variant_syntax(v) {
@@ -111,6 +132,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             writeln!(out, "    {}({data_name}),", v.name).unwrap();
         }
     }
+    writeln!(out, "    Unknown({unknown_name}),").unwrap();
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
 
@@ -191,8 +213,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     }
     writeln!(
         out,
-        "            other => panic!(\"unknown {{}} error code {{}}\", \"{}\", other),",
-        err.name
+        "            code => Self::Unknown({unknown_name} {{ code, handle }}),"
     )
     .unwrap();
     writeln!(out, "        }}").unwrap();
@@ -224,6 +245,11 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             .unwrap();
         }
     }
+    writeln!(
+        out,
+        "            Self::Unknown(unknown) => (unknown.code, unknown.handle),"
+    )
+    .unwrap();
     writeln!(out, "        }};").unwrap();
     writeln!(out, "        let raw = handle.handle();").unwrap();
     writeln!(out, "        core::mem::forget(handle);").unwrap();
@@ -246,6 +272,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             writeln!(out, "            Self::{}(_) => {}u32,", v.name, v.code).unwrap();
         }
     }
+    writeln!(out, "            Self::Unknown(unknown) => unknown.code,").unwrap();
     writeln!(out, "        }};").unwrap();
     writeln!(
         out,
@@ -302,6 +329,23 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             .unwrap();
         }
     }
+    // The library knows the static message for a code these bindings do not.
+    writeln!(out, "            Self::Unknown(unknown) => {{").unwrap();
+    writeln!(out, "                let message = unsafe {{ {prefix}_result_message(ffier::ffier_result({error_type_tag}u32, unknown.code)) }};").unwrap();
+    if has_payload {
+        writeln!(
+            out,
+            "                return f.write_str(unsafe {{ message.as_str_unchecked() }});"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "                f.write_str(unsafe {{ message.as_str_unchecked() }})"
+        )
+        .unwrap();
+    }
+    writeln!(out, "            }}").unwrap();
     if has_payload {
         writeln!(out, "        }};").unwrap();
     } else {

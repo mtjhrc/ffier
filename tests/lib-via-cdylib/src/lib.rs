@@ -820,6 +820,20 @@ mod tests {
         assert_eq!(longer.to_string(), "planes");
     }
 
+    /// A code these bindings do not know (a newer library's variant) is kept,
+    /// displayed through the library, and dropped without a handle.
+    #[test]
+    fn unknown_error_code_is_preserved() {
+        init();
+        let err =
+            unsafe { TestError::from_ffi(ffier::ffier_result(1, 999), core::ptr::null_mut()) };
+        match &err {
+            TestError::Unknown(unknown) => assert_eq!(unknown.code(), 999),
+            other => panic!("expected an unknown code, got {other:?}"),
+        }
+        assert!(!err.to_string().is_empty());
+    }
+
     #[test]
     fn fixed_array_and_value_slice_round_trip() {
         init();
