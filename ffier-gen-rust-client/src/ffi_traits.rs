@@ -38,11 +38,9 @@ fn token(tr: &TypeRef, lib: &Library) -> String {
     }
 }
 
-fn is_borrowed_handle(tr: &TypeRef, lib: &Library) -> bool {
-    tr.ref_kind != RefKind::None
-        && lib
-            .type_entry(&tr.type_name)
-            .is_some_and(|entry| entry.kind.is_handle())
+fn is_handle(tr: &TypeRef, lib: &Library) -> bool {
+    lib.type_entry(&tr.type_name)
+        .is_some_and(|entry| entry.kind.is_handle())
 }
 
 /// The Rust type the client spells for `tr`, `'static` for extern
@@ -96,9 +94,14 @@ impl TypeRefExt for TypeRef {
 
     fn convert_into_c(&self, lib: &Library, arg: &str) -> String {
         let tok = token(self, lib);
-        if is_borrowed_handle(self, lib) {
-            // Keep the borrow's lifetime when lending a handle.
-            format!("ffier::ClientHandle::<{tok}>::as_handle({arg})")
+        if lib.uses_foreign_handle_slot(self) {
+            format!("ffier::ClientHandle::<{tok}>::as_handle_slot({arg})")
+        } else if is_handle(self, lib) {
+            let method = match self.ref_kind {
+                RefKind::None => "into_raw",
+                RefKind::Shared | RefKind::Mut => "as_handle",
+            };
+            format!("ffier::ClientHandle::<{tok}>::{method}({arg})")
         } else {
             let ty = client_type(self, false);
             format!("<{ty} as ffier::IntoC<{tok}>>::into_c({arg})")
@@ -106,7 +109,8 @@ impl TypeRefExt for TypeRef {
     }
 
     fn convert_from_c(&self, lib: &Library, arg: &str) -> String {
-        if is_borrowed_handle(self, lib) {
+        let handle = is_handle(self, lib);
+        if handle && self.ref_kind != RefKind::None {
             return format!(
                 "compile_error!(\"ffier: Rust callbacks cannot receive a borrowed handle `{}` yet\")",
                 self.type_name
@@ -114,6 +118,10 @@ impl TypeRefExt for TypeRef {
         }
         let ty = client_type(self, false);
         let tok = token(self, lib);
-        format!("unsafe {{ <{ty} as ffier::FromC<{tok}>>::from_c({arg}) }}")
+        if handle {
+            format!("unsafe {{ <{ty} as ffier::ClientHandle<{tok}>>::from_raw({arg}) }}")
+        } else {
+            format!("unsafe {{ <{ty} as ffier::FromC<{tok}>>::from_c({arg}) }}")
+        }
     }
 }

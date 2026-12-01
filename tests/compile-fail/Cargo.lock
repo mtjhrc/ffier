@@ -195,6 +195,7 @@ dependencies = [
 name = "ffier-test-compile-fail"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "ffier",
  "ffier-test-foreign-lib-via-cdylib",
  "ffier-test-lib",

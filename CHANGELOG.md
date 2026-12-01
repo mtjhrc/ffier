@@ -14,6 +14,10 @@
   defines them at the crate root.
 - Generated Rust clients take and return owned strings as `ffi::OwnedStr`,
   freed through the library, instead of `Box<str>`.
+- Exported enums, bitflags and value structs defined in a submodule of another
+  crate need `#[ffier::reexport]` at that crate's root, like handles.
+- A `&mut` foreign handle parameter is a pointer to the caller's handle in C,
+  so a handle the callee replaces reaches the caller.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
 
@@ -26,6 +30,7 @@
 
 - `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
   a new handle; they used to drop it.
+- The bridge checks that each type the schema names is the type it uses.
 
 ## 0.3.1
 

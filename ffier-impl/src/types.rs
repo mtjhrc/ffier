@@ -239,7 +239,7 @@ pub(crate) fn is_box_str(tp: &syn::TypePath) -> bool {
             .is_some_and(|inner| matches!(inner, Type::Path(p) if p.path.is_ident("str")))
 }
 
-const PRIMITIVES: &[&str] = &[
+pub(crate) const PRIMITIVES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "bool", "f32", "f64",
 ];
 

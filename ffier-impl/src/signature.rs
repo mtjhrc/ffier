@@ -94,11 +94,15 @@ enum ReturnKind {
     /// Returns only on error: `Result<Never, E>`.
     ResultNeverOk {
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: proc_macro2::TokenStream,
     },
     Value(TypePair),
     Result {
         ok: Option<TypePair>,
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: proc_macro2::TokenStream,
     },
 }
 
@@ -124,6 +128,7 @@ fn never_return(ty: &Type, ctx: &mut AliasContext) -> Option<ReturnKind> {
     Some(match result {
         Some((_, err)) => ReturnKind::ResultNeverOk {
             err_ident: type_ident_name(&err),
+            err_type: ctx.bridge_tokens(&err),
         },
         None => ReturnKind::Never,
     })
@@ -596,6 +601,7 @@ pub(crate) fn parse_method_sig(
                 return Err(handle_slice_error(ty));
             } else if let Some((ok_bridge, err)) = extract_result_types(&ty_bridge) {
                 let err_ident = type_ident_name(&err);
+                let err_type = ctx.bridge_tokens(&err);
                 let ok_rust = extract_result_types(&ty_rust).map(|(ok, _)| ok);
                 let ok_pair = if is_unit_type(&ok_bridge) || returns_self {
                     None
@@ -621,6 +627,7 @@ pub(crate) fn parse_method_sig(
                 ReturnKind::Result {
                     ok: ok_pair,
                     err_ident,
+                    err_type,
                 }
             } else if raw_handle {
                 let erased = erase_lifetimes(&ty_bridge);
@@ -791,14 +798,21 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
     let ret_tokens = match &m.ret {
         ReturnKind::Void => quote! { void },
         ReturnKind::Never => quote! { never },
-        ReturnKind::ResultNeverOk { err_ident } => {
-            quote! { result_never_ok(err_ident = #err_ident,) }
+        ReturnKind::ResultNeverOk {
+            err_ident,
+            err_type,
+        } => {
+            quote! { result_never_ok(err_ident = #err_ident, err_type = (#err_type),) }
         }
         ReturnKind::Value(tp) => {
             let fields = tp.meta_tokens();
             quote! { value(#fields) }
         }
-        ReturnKind::Result { ok, err_ident } => {
+        ReturnKind::Result {
+            ok,
+            err_ident,
+            err_type,
+        } => {
             let ok_tokens = match ok {
                 None => quote! { ok = void },
                 Some(tp) => {
@@ -806,7 +820,7 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
                     quote! { ok = some(#fields) }
                 }
             };
-            quote! { result(#ok_tokens, err_ident = #err_ident,) }
+            quote! { result(#ok_tokens, err_ident = #err_ident, err_type = (#err_type),) }
         }
     };
 

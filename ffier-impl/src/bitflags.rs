@@ -21,8 +21,12 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
 
     let bitflags_call = &parsed.bitflags_call;
     let name = &parsed.name;
-    let repr_ident = &parsed.repr;
-    let repr_str = repr_ident.to_string();
+    let repr_str = parsed.repr.to_string();
+    // The representation is a primitive integer. Spelled through `core` so a
+    // local alias shadowing its name (`type u16 = u64`) cannot change the
+    // layout the schema records; the flags' own storage then fails to match.
+    let repr_name = &parsed.repr;
+    let repr_ident = quote! { ::core::primitive::#repr_name };
     let export_cfg = ExportCfg {
         cfg: combine_cfg_predicates(&parsed.cfg_predicates),
         thread_safety: ThreadSafety::default(),
@@ -46,9 +50,10 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
     let cfg_attr = export_cfg.cfg_attr();
 
     let (reexport_helpers, reexport_bundle) = reexport_helpers(&[&helper_mod_name], &cfg_attr);
+    let bridge_type = quote! { $crate::#helper_mod_name::__NativeType };
     let conversions = crate::ffi_traits::local_conversions(
         &quote! {},
-        &quote! { #name },
+        &bridge_type,
         &quote! { #repr_ident },
         quote! { self.bits() },
         quote! { Self::from_bits_retain(repr) },
@@ -70,7 +75,7 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
             #reexport_helpers
             (@on_library_export, $__type_tag:expr, [$($__handle:ident),*], [$($__value:ident),*]) => {
                 #conversions
-                impl ffier::FfiBorrow<__FfierLocalToken> for #name {
+                impl ffier::FfiBorrow<__FfierLocalToken> for #bridge_type {
                     fn borrow_as_c(&self) -> #repr_ident { self.bits() }
                 }
             };
@@ -79,6 +84,7 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
                 $callback! { {
                     @exported_bitflags,
                     name = #name,
+                    bridge_type = (#bridge_type),
                     prefix = $prefix,
                     repr = #repr_str,
                     variants = [#(#variants_meta),*],
@@ -89,7 +95,10 @@ pub(crate) fn export_bitflags(input: TokenStream) -> TokenStream {
 
         #cfg_attr
         #[doc(hidden)]
-        pub mod #helper_mod_name {}
+        pub mod #helper_mod_name {
+            #[allow(private_interfaces)]
+            pub type __NativeType = super::#name;
+        }
 
         #[doc(hidden)]
         pub use #internal_macro_name as #meta_alias_name;

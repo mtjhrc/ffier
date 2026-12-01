@@ -1065,9 +1065,17 @@ impl Library {
             .is_some_and(|entry| matches!(entry.kind, TypeKind::ValueStruct { .. }))
     }
 
+    /// A mutable foreign wrapper borrows the caller's writable handle slot.
+    pub fn uses_foreign_handle_slot(&self, type_ref: &TypeRef) -> bool {
+        type_ref.ref_kind == RefKind::Mut
+            && self
+                .type_entry(&type_ref.type_name)
+                .is_some_and(|entry| matches!(entry.kind, TypeKind::ForeignHandle { .. }))
+    }
+
     /// Resolve the C type at a usage site. References to value structs become
-    /// typed pointers to the `#[repr(C)]` layout; other types keep their
-    /// registry spelling, because handles are already pointers.
+    /// typed pointers to the `#[repr(C)]` layout. Mutable foreign handles
+    /// use writable slots so the callee can replace the owning wrapper.
     pub fn c_type_of_ref(&self, type_ref: &TypeRef) -> String {
         let base = self.c_type_of(&type_ref.type_name);
         if type_ref.ref_kind == RefKind::Mut
@@ -1077,7 +1085,9 @@ impl Library {
         {
             return format!("{base}Mut");
         }
-        if self.is_value_struct(&type_ref.type_name) {
+        if self.uses_foreign_handle_slot(type_ref) {
+            format!("{base}*")
+        } else if self.is_value_struct(&type_ref.type_name) {
             // An optional borrowed value is a nullable pointer: `Option<&T>`
             // and `&T` share the same C spelling.
             match type_ref.ref_kind {

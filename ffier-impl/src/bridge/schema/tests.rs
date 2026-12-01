@@ -29,11 +29,18 @@ fn error_metadata_preserves_shape_and_opaque_field_positions() {
         variants = [
             { name = Plain, code = 1, message = "plain", data = fieldless, },
             { name = Empty, code = 2, message = "empty", data = tuple [], },
-            { name = UnitPayload, code = 3, message = "unit payload", data = tuple [typed(())], },
-            { name = Mixed, code = 4, message = "mixed", data = tuple [typed(i32), opaque, typed(u64)], },
+            { name = UnitPayload, code = 3, message = "unit payload",
+              data = tuple [typed(rust_type = (()), bridge_type = (()),)], },
+            { name = Mixed, code = 4, message = "mixed",
+              data = tuple [
+                  typed(rust_type = (i32), bridge_type = (i32),),
+                  opaque,
+                  typed(rust_type = (u64), bridge_type = (u64),),
+              ], },
             { name = Hidden, code = 5, message = "hidden", data = tuple [opaque, opaque], },
         ],
-    }).unwrap();
+    })
+    .unwrap();
     let error = convert_error(&meta, &CTypeResolver::new("test", None)).unwrap();
     assert_eq!(error.variants[0].data, ErrorVariantData::Fieldless);
     assert_eq!(error.variants[1].data, ErrorVariantData::Tuple(vec![]));
@@ -81,7 +88,14 @@ fn error_metadata_preserves_shape_and_opaque_field_positions() {
         let fields = fields
             .unnamed
             .iter()
-            .map(|field| crate::error::parse_ffier_error_field(field, attrs.opaque).unwrap())
+            .map(|field| {
+                crate::error::parse_ffier_error_field(
+                    field,
+                    attrs.opaque,
+                    &mut crate::alias::AliasContext::new(quote::format_ident!("_test")),
+                )
+                .unwrap()
+            })
             .collect();
         meta.variants = vec![crate::meta::MetaErrorVariant {
             name: variant.ident,
