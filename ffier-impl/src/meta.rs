@@ -435,6 +435,8 @@ pub struct MetaErrorVariant {
     pub code: u32,
     pub message: String,
     pub data: MetaErrorVariantData,
+    /// Generated clients map codes they do not know to this variant.
+    pub unknown: bool,
 }
 
 pub enum MetaErrorVariantData {
@@ -1290,11 +1292,15 @@ impl syn::parse::Parse for MetaError {
             expect_key(&inner, "data")?;
             let data = inner.parse()?;
             parse_comma(&inner)?;
+            expect_key(&inner, "unknown")?;
+            let unknown = inner.parse::<syn::LitBool>()?.value;
+            parse_comma(&inner)?;
             Ok(MetaErrorVariant {
                 name,
                 code,
                 message,
                 data,
+                unknown,
             })
         })?;
         parse_comma(input)?;
