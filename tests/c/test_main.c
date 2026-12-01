@@ -1576,6 +1576,13 @@ void contract_violations_abort(void) {
 }
 #endif
 
+/* FT_STR(NULL) is {NULL, 0}: a required string parameter reads it as empty. */
+void null_string_is_empty(void) {
+    FtWidget w = ft_widget_with_name(FT_STR(NULL));
+    assert(ft_widget_name(w).len == 0);
+    ft_widget_destroy(w);
+}
+
 void destroy_null_handle(void) {
     /* destroy(NULL) should be safe */
     ft_widget_destroy(NULL);
@@ -1637,6 +1644,7 @@ int main(int argc, char** argv) {
 
     printf("\n[string/bytes]\n");
     RUN_TEST(method_returning_str);
+    RUN_TEST(null_string_is_empty);
     RUN_TEST(method_returning_bytes);
     RUN_TEST(method_with_str_param_returning_str);
 
