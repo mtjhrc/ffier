@@ -106,20 +106,18 @@ pub(crate) fn lower_arg(p: &Param, lib: &Library) -> Converted {
                 exprs: vec![format!("{binding}.as_ptr()"), format!("{binding}.len()")],
             }
         }
-        // An owned callback transfers its handle; a borrowed one keeps a
-        // guard alive for the call.
+        // A callback handle owns the boxed callback (or, borrowed, guards it)
+        // until the call; an owned one hands its handle over only there.
         ParamType::ImplTrait { ref_kind, .. } => {
-            let method = match ref_kind {
-                RefKind::None => {
-                    return Converted::expr(format!("{name}.__into_callback_handle().into_raw()"));
-                }
-                RefKind::Shared => "__borrow_callback_handle",
-                RefKind::Mut => "__borrow_callback_handle_mut",
+            let (method, release) = match ref_kind {
+                RefKind::None => ("__into_callback_handle", "into_raw"),
+                RefKind::Shared => ("__borrow_callback_handle", "as_raw"),
+                RefKind::Mut => ("__borrow_callback_handle_mut", "as_raw"),
             };
             let binding = format!("__ffi_{name}");
             Converted {
                 pre: vec![format!("let {binding} = {name}.{method}();")],
-                exprs: vec![format!("{binding}.as_raw()")],
+                exprs: vec![format!("{binding}.{release}()")],
             }
         }
         // An array lowers to the element pointer. A borrowed one is
