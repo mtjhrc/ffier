@@ -121,6 +121,13 @@ pub(crate) fn emit_extern_fns(
     writeln!(out, "}}\n").unwrap();
     for f in fns {
         let effective_cfg = cfg::combine(cfg, f.cfg.as_ref());
+        // A linked symbol always resolves; the dynlookup resolver is emitted
+        // with its shim.
+        cfg::emit_cfg_attr(out, effective_cfg.as_ref());
+        writeln!(out, "#[cfg(feature = \"ffier-strong\")]").unwrap();
+        writeln!(out, "#[allow(non_snake_case, dead_code)]").unwrap();
+        writeln!(out, "#[inline(always)]").unwrap();
+        writeln!(out, "fn {}__resolve() {{}}", f.name).unwrap();
         emit_dynlookup_shim(out, f, effective_cfg.as_ref(), symbols);
     }
 }

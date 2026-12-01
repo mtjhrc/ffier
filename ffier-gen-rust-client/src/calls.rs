@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use ffier_schema::{CResultConvention, Library, Return};
+use ffier_schema::{CResultConvention, Library, ParamType, Return};
 
 use crate::error::find_error_dispatch_fns;
 use crate::ffi_traits::TypeRefExt;
@@ -10,15 +10,21 @@ use crate::ffi_traits::TypeRefExt;
 const ERR_DECL: &str = "let mut __err: *mut core::ffi::c_void = core::ptr::null_mut();";
 const ERR_ARG: &str = "&mut __err as *mut *mut core::ffi::c_void";
 
-/// Emit a safe wrapper body that forwards to `ffi_name`: param pre-bindings,
-/// the call with `self_arg` (if any) followed by the converted params, and the
-/// conversion of the result into the wrapper's return value.
+/// Emit a safe wrapper body that forwards to `ffi_name`: the symbol's
+/// resolution, `receiver_pre` (statements taking the receiver apart), param
+/// pre-bindings, the call with `self_arg` (if any) followed by the converted
+/// params, and the conversion of the result into the wrapper's return value.
 /// `receiver_return` gives the Rust success expression for an annotated
 /// receiver return.
+///
+/// The symbol is resolved before anything gives up ownership (a consumed
+/// receiver, an owned fd), so a missing symbol panics while the caller still
+/// owns all of it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_call_body(
     out: &mut String,
     ffi_name: &str,
+    receiver_pre: Option<&str>,
     self_arg: Option<&str>,
     params: &[ffier_schema::Param],
     ret: &Return,
@@ -26,13 +32,33 @@ pub(crate) fn emit_call_body(
     lib: &Library,
     receiver_return: Option<&str>,
 ) {
-    let mut args: Vec<String> = self_arg.map(str::to_string).into_iter().collect();
-    for p in params {
-        let converted = crate::conv::lower_arg(p, lib);
-        for pre in converted.pre {
+    writeln!(out, "{indent}{ffi_name}__resolve();").unwrap();
+    // Boxing a callback can still panic: it resolves the vtable handle
+    // allocator, and an implementor may override the boxing. Box every
+    // callback first, while the receiver and every other argument are still
+    // owned by the caller; a boxed callback is dropped by its handle if a
+    // later one panics. Nothing after this point panics.
+    let converted: Vec<_> = params
+        .iter()
+        .map(|p| (p, crate::conv::lower_arg(p, lib)))
+        .collect();
+    let is_callback = |p: &ffier_schema::Param| matches!(p.param_type, ParamType::ImplTrait { .. });
+    for (_, c) in converted.iter().filter(|(p, _)| is_callback(p)) {
+        for pre in &c.pre {
             writeln!(out, "{indent}{pre}").unwrap();
         }
-        args.extend(converted.exprs);
+    }
+    if let Some(pre) = receiver_pre {
+        writeln!(out, "{indent}{pre}").unwrap();
+    }
+    for (_, c) in converted.iter().filter(|(p, _)| !is_callback(p)) {
+        for pre in &c.pre {
+            writeln!(out, "{indent}{pre}").unwrap();
+        }
+    }
+    let mut args: Vec<String> = self_arg.map(str::to_string).into_iter().collect();
+    for (_, c) in converted {
+        args.extend(c.exprs);
     }
     emit_ffi_call_return(
         out,
