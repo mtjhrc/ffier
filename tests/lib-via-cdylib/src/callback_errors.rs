@@ -32,9 +32,10 @@ fn payload_handle(error: &TestError) -> *mut core::ffi::c_void {
 
 #[test]
 fn opaque_payloads_use_the_same_variant_data_wrapper() {
+    // The catch-all also keeps the library's code.
     assert_eq!(
         size_of::<TestErrorFatalData>(),
-        size_of::<*mut core::ffi::c_void>()
+        size_of::<(*mut core::ffi::c_void, u32)>()
     );
     assert_eq!(
         size_of::<TestErrorOpaqueUnitData>(),

@@ -6,14 +6,13 @@ fn main() {
         .parent()
         .unwrap();
 
-    // v1-style bindings: current schema minus Fruit::label.
     let lib =
         ffier_test_codegen::load_schema(workspace_root, "ffier-ft.json").expect("test lib schema");
     let out_dir = std::env::var("OUT_DIR").unwrap();
     ffier_test_codegen::write_rust_client(
         &lib,
         std::path::Path::new(&out_dir),
-        Some(ffier_test_codegen::remove_fruit_label),
+        Some(ffier_test_codegen::use_v1_schema),
     )
     .expect("compat client bindings");
 

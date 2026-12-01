@@ -854,6 +854,10 @@ pub struct ErrorVariant {
     pub message: String,
     /// Native declaration shape, including opaque field positions.
     pub data: ErrorVariantData,
+    /// The catch-all that generated clients map unrecognized codes to. Its
+    /// fields are all opaque. At most one variant of an error sets this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 /// Distinguishes `Variant` from `Variant(...)`, including `Variant()`.

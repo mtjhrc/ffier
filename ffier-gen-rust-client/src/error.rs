@@ -23,6 +23,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
         .expect("error type must have a type tag");
     let (_, error_destroy_fn) = find_error_dispatch_fns(lib);
     let payload_fn = format!("{prefix}_error_payload");
+    let catch_all = err.variants.iter().find(|v| v.unknown);
 
     // ErrorHandle — wraps the opaque handle, Drop calls ft_error_destroy
     let handle_name = format!("{}ErrorHandle", err.name);
@@ -56,8 +57,22 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             continue;
         }
         let data_name = format!("{}{}Data", err.name, v.name);
-        writeln!(out, "pub struct {data_name}({handle_name});").unwrap();
+        if v.unknown {
+            // The catch-all also receives codes these bindings do not know,
+            // so it keeps the library's code next to its handle.
+            writeln!(out, "pub struct {data_name}({handle_name}, u32);").unwrap();
+        } else {
+            writeln!(out, "pub struct {data_name}({handle_name});").unwrap();
+        }
         writeln!(out, "impl {data_name} {{").unwrap();
+        if v.unknown {
+            writeln!(
+                out,
+                "    /// The library's code: this variant's own, or one these bindings do not know."
+            )
+            .unwrap();
+            writeln!(out, "    pub fn code(&self) -> u32 {{ self.1 }}").unwrap();
+        }
         // Getter per field — calls ft_error_payload, returns borrowed data.
         // The payload borrows from the handle, so the getter returns a
         // reference tied to &self (which keeps the handle alive).
@@ -100,8 +115,10 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     }
 
     // Fieldless variants mirror the native enum. Payload variants retain
-    // their native handle, including variants with opaque payloads.
+    // their native handle, including variants with opaque payloads. The enum
+    // is non-exhaustive so the library can add variants compatibly.
     writeln!(out, "#[derive(Debug)]").unwrap();
+    writeln!(out, "#[non_exhaustive]").unwrap();
     writeln!(out, "pub enum {} {{", err.name).unwrap();
     for v in &err.variants {
         if let Some(syntax) = fieldless_variant_syntax(v) {
@@ -138,7 +155,17 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "    /// # Safety").unwrap();
     writeln!(
         out,
-        "    /// The handle must be valid, non-null, and uniquely owned by the caller."
+        "    /// A code-only error may use a null handle; a payload variant other than"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    /// the catch-all panics without one, since its fields cannot be read."
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    /// A non-null handle must be valid and uniquely owned by the caller."
     )
     .unwrap();
     writeln!(
@@ -171,7 +198,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "        let code = ffier::ffier_result_code(r);").unwrap();
     writeln!(out, "        let handle = {handle_name}(err_handle);").unwrap();
     writeln!(out, "        match code {{").unwrap();
-    for v in &err.variants {
+    for v in err.variants.iter().filter(|v| !v.unknown) {
         if let Some(syntax) = fieldless_variant_syntax(v) {
             writeln!(
                 out,
@@ -183,18 +210,30 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             let data_name = format!("{}{}Data", err.name, v.name);
             writeln!(
                 out,
-                "            {}u32 => Self::{}({data_name}(handle)),",
-                v.code, v.name
+                "            {}u32 => {{ assert!(!err_handle.is_null(), \"{}::{} error without a handle\"); Self::{}({data_name}(handle)) }},",
+                v.code, err.name, v.name, v.name
             )
             .unwrap();
         }
     }
-    writeln!(
-        out,
-        "            other => panic!(\"unknown {{}} error code {{}}\", \"{}\", other),",
-        err.name
-    )
-    .unwrap();
+    // The catch-all takes its own code and every code these bindings do not
+    // know; without one, an unknown code panics.
+    if let Some(v) = catch_all {
+        let data_name = format!("{}{}Data", err.name, v.name);
+        writeln!(
+            out,
+            "            code => Self::{}({data_name}(handle, code)),",
+            v.name
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "            other => panic!(\"unknown {{}} error code {{}}\", \"{}\", other),",
+            err.name,
+        )
+        .unwrap();
+    }
     writeln!(out, "        }}").unwrap();
     writeln!(out, "    }}").unwrap();
 
@@ -213,6 +252,13 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
                 out,
                 "            Self::{} => ({}u32, Self::fieldless_handle({}u32)),",
                 syntax, v.code, v.code
+            )
+            .unwrap();
+        } else if v.unknown {
+            writeln!(
+                out,
+                "            Self::{}(data) => (data.1, data.0),",
+                v.name
             )
             .unwrap();
         } else {
@@ -242,6 +288,8 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     for v in &err.variants {
         if let Some(syntax) = fieldless_variant_syntax(v) {
             writeln!(out, "            Self::{} => {}u32,", syntax, v.code).unwrap();
+        } else if v.unknown {
+            writeln!(out, "            Self::{}(data) => data.1,", v.name).unwrap();
         } else {
             writeln!(out, "            Self::{}(_) => {}u32,", v.name, v.code).unwrap();
         }
@@ -257,19 +305,18 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();
 
-    // Fieldless Display writes the static ABI message directly. Payload errors
-    // keep native formatting through a temporary PushStr VtableHandle.
+    // Error handles use native formatting through a temporary PushStr vtable.
     writeln!(out, "impl std::fmt::Display for {} {{", err.name).unwrap();
     writeln!(
         out,
         "    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{"
     )
     .unwrap();
-    let has_payload = err
+    let has_error_handle = err
         .variants
         .iter()
         .any(|variant| !variant.data.fields().is_empty());
-    if has_payload {
+    if has_error_handle {
         write!(out, "        let __error_handle = ").unwrap();
     } else {
         write!(out, "        ").unwrap();
@@ -279,7 +326,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
         if let Some(syntax) = fieldless_variant_syntax(variant) {
             writeln!(out, "            Self::{syntax} => {{").unwrap();
             writeln!(out, "                let message = unsafe {{ {prefix}_result_message(ffier::ffier_result({error_type_tag}u32, {}u32)) }};", variant.code).unwrap();
-            if has_payload {
+            if has_error_handle {
                 writeln!(
                     out,
                     "                return f.write_str(unsafe {{ message.as_str_unchecked() }});"
@@ -293,6 +340,21 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
                 .unwrap();
             }
             writeln!(out, "            }}").unwrap();
+        } else if variant.unknown {
+            // A code-only error has no handle to format; the library's static
+            // message covers codes these bindings do not know.
+            writeln!(out, "            Self::{}(data) => {{", variant.name).unwrap();
+            writeln!(out, "                let handle = data.0.handle();").unwrap();
+            writeln!(out, "                if handle.is_null() {{").unwrap();
+            writeln!(out, "                    let message = unsafe {{ {prefix}_result_message(ffier::ffier_result({error_type_tag}u32, data.1)) }};").unwrap();
+            writeln!(
+                out,
+                "                    return f.write_str(unsafe {{ message.as_str_unchecked() }});"
+            )
+            .unwrap();
+            writeln!(out, "                }}").unwrap();
+            writeln!(out, "                handle").unwrap();
+            writeln!(out, "            }}").unwrap();
         } else {
             writeln!(
                 out,
@@ -302,12 +364,12 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             .unwrap();
         }
     }
-    if has_payload {
+    if has_error_handle {
         writeln!(out, "        }};").unwrap();
     } else {
         writeln!(out, "        }}").unwrap();
     }
-    if has_payload {
+    if has_error_handle {
         let push_str_info = find_push_str_trait(lib);
         let error_msg_fn = find_error_message_fn(lib);
         // FmtWriter: implements PushStr by writing to the Formatter

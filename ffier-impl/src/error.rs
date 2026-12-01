@@ -33,6 +33,18 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
             .into();
     }
 
+    // The catch-all is chosen per variant; an enum-level option would be
+    // silently ignored.
+    if let Some(attr) = input.attrs.iter().find_map(extract_ffier_attr) {
+        return syn::Error::new_spanned(
+            attr,
+            "FfiError takes no #[ffier] options on the enum; mark the catch-all \
+             variant #[ffier(code = N, unknown)] instead",
+        )
+        .to_compile_error()
+        .into();
+    }
+
     for variant in &data_enum.variants {
         if matches!(variant.fields, syn::Fields::Named(_)) {
             return syn::Error::new_spanned(
@@ -59,6 +71,7 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
     let mut payload_bounds = Vec::new();
     let mut from_code_arms = Vec::new();
     let mut seen_codes = std::collections::HashMap::new();
+    let mut catch_all: Option<&syn::Ident> = None;
 
     for variant in &data_enum.variants {
         let var_ident = &variant.ident;
@@ -188,9 +201,37 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
             });
         }
 
+        // Clients keep the library's error handle in the catch-all, and an
+        // unknown code's payload has an unknown layout, so every field must be
+        // opaque.
+        let unknown = attrs.unknown;
+        if unknown {
+            if let Some(previous) = catch_all {
+                return syn::Error::new_spanned(
+                    var_ident,
+                    format!("FfiError: `{previous}` is already the #[ffier(unknown)] variant"),
+                )
+                .to_compile_error()
+                .into();
+            }
+            let all_opaque = matches!(&data, MetaErrorVariantData::Tuple(fields)
+                if !fields.is_empty()
+                    && fields.iter().all(|field| matches!(field, MetaErrorField::Opaque)));
+            if !all_opaque {
+                return syn::Error::new_spanned(
+                    var_ident,
+                    "FfiError: the #[ffier(unknown)] variant needs at least one field, \
+                     all of them opaque",
+                )
+                .to_compile_error()
+                .into();
+            }
+            catch_all = Some(var_ident);
+        }
+
         codes_entries.push(quote! { (#upper_name, #code) });
         variant_meta_tokens.push(quote! {
-            { name = #var_ident, code = #code, message = #message, data = #data, }
+            { name = #var_ident, code = #code, message = #message, data = #data, unknown = #unknown, }
         });
     }
 
@@ -317,6 +358,8 @@ pub(crate) struct FfierVariantAttrs {
     /// Use this for fields whose types don't implement `FfiType`
     /// (e.g. `anyhow::Error`).
     pub(crate) opaque: bool,
+    /// Generated clients map codes they do not know to this variant.
+    pub(crate) unknown: bool,
 }
 
 pub(crate) fn parse_ffier_error_field(
@@ -353,15 +396,21 @@ pub(crate) fn parse_ffier_error_field(
 pub(crate) fn parse_ffier_variant_attrs(
     attrs: &[syn::Attribute],
 ) -> syn::Result<FfierVariantAttrs> {
-    for raw_attr in attrs {
-        let Some(attr) = extract_ffier_attr(raw_attr) else {
-            continue;
-        };
+    let mut ffier_attrs = attrs.iter().filter_map(extract_ffier_attr);
+    if let Some(attr) = ffier_attrs.next() {
+        // Only one attribute is read, so a second one would be ignored.
+        if let Some(extra) = ffier_attrs.next() {
+            return Err(syn::Error::new_spanned(
+                extra,
+                "FfiError: put all of a variant's options in one #[ffier(...)] attribute",
+            ));
+        }
         let attr = &attr;
 
         let mut code = None;
         let mut message = None;
         let mut opaque = false;
+        let mut unknown = false;
 
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("code") {
@@ -377,8 +426,11 @@ pub(crate) fn parse_ffier_variant_attrs(
             } else if meta.path.is_ident("opaque") {
                 opaque = true;
                 Ok(())
+            } else if meta.path.is_ident("unknown") {
+                unknown = true;
+                Ok(())
             } else {
-                Err(meta.error("expected `code`, `message`, or `opaque`"))
+                Err(meta.error("expected `code`, `message`, `opaque`, or `unknown`"))
             }
         })?;
 
@@ -389,6 +441,7 @@ pub(crate) fn parse_ffier_variant_attrs(
             code,
             message,
             opaque,
+            unknown,
         });
     }
 
