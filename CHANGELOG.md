@@ -39,6 +39,8 @@
 - A callee replacing a `&mut` foreign handle argument aborts instead of
   leaving the caller with a freed handle.
 - A `{NULL, 0}` string or byte slice reads as empty.
+- An exported trait method taking `self` by value is rejected with a clear
+  error instead of a bridge that does not compile.
 
 ## 0.3.1
 
