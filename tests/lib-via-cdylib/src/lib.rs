@@ -93,6 +93,40 @@ mod variance_tests {
     ));
 }
 
+/// Boxing a callback can panic. It happens before any other argument is
+/// released, so an owned fd array is still the caller's and closes on unwind.
+#[cfg(all(test, unix))]
+mod callback_boxing_panics {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+
+    struct PanicsWhenBoxed;
+
+    impl super::FdSink for PanicsWhenBoxed {
+        fn accept(&mut self, _: [Option<OwnedFd>; 2]) -> Result<u32, super::TestError> {
+            unreachable!("never boxed, so never called")
+        }
+
+        fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> {
+            panic!("boxing failed")
+        }
+    }
+
+    #[test]
+    fn an_owned_fd_array_closes_when_a_callback_fails_to_box() {
+        super::init();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let fd: OwnedFd = reader.into();
+        let call = std::panic::catch_unwind(|| {
+            let _ = super::feed_fd_sink(PanicsWhenBoxed, [Some(fd), None]);
+        });
+        assert!(call.is_err());
+        // The read end was dropped by the unwinding caller, not leaked.
+        let error = writer.write(b"x").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+}
+
 #[cfg(test)]
 mod unloaded_fieldless_errors {
     #[cfg(feature = "ffier-strong")]

@@ -44,6 +44,8 @@
 - A `{NULL, 0}` string or byte slice reads as empty.
 - An exported trait method taking `self` by value is rejected with a clear
   error instead of a bridge that does not compile.
+- A generated client resolves a symbol and boxes its callbacks before it
+  releases owned arguments.
 
 ## 0.3.1
 
