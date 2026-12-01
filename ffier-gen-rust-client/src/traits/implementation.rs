@@ -290,6 +290,7 @@ fn emit_trait_forwarder_body(out: &mut String, m: &Method, lib: &Library) {
     emit_call_body(
         out,
         &m.ffi_name,
+        None,
         Some("self.0"),
         &m.params,
         &m.ret,

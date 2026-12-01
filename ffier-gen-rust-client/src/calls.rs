@@ -10,15 +10,21 @@ use crate::ffi_traits::TypeRefExt;
 const ERR_DECL: &str = "let mut __err: *mut core::ffi::c_void = core::ptr::null_mut();";
 const ERR_ARG: &str = "&mut __err as *mut *mut core::ffi::c_void";
 
-/// Emit a safe wrapper body that forwards to `ffi_name`: param pre-bindings,
-/// the call with `self_arg` (if any) followed by the converted params, and the
-/// conversion of the result into the wrapper's return value.
+/// Emit a safe wrapper body that forwards to `ffi_name`: the symbol's
+/// resolution, `receiver_pre` (statements taking the receiver apart), param
+/// pre-bindings, the call with `self_arg` (if any) followed by the converted
+/// params, and the conversion of the result into the wrapper's return value.
 /// `receiver_return` gives the Rust success expression for an annotated
 /// receiver return.
+///
+/// The symbol is resolved before anything gives up ownership (a consumed
+/// receiver, an owned fd), so a missing symbol panics while the caller still
+/// owns all of it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_call_body(
     out: &mut String,
     ffi_name: &str,
+    receiver_pre: Option<&str>,
     self_arg: Option<&str>,
     params: &[ffier_schema::Param],
     ret: &Return,
@@ -26,6 +32,10 @@ pub(crate) fn emit_call_body(
     lib: &Library,
     receiver_return: Option<&str>,
 ) {
+    writeln!(out, "{indent}{ffi_name}__resolve();").unwrap();
+    if let Some(pre) = receiver_pre {
+        writeln!(out, "{indent}{pre}").unwrap();
+    }
     let mut args: Vec<String> = self_arg.map(str::to_string).into_iter().collect();
     for p in params {
         let converted = crate::conv::lower_arg(p, lib);

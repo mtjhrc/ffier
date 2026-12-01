@@ -134,6 +134,9 @@ pub(super) fn emit_callback_handle_methods(
         .unwrap();
         writeln!(out, "        unsafe {{ {destroy_fn}(raw) }};").unwrap();
         writeln!(out, "        }}").unwrap();
+        // Resolve the constructor before the box is released, so a missing
+        // symbol panics while `self` is still owned and dropped normally.
+        writeln!(out, "        {prefix}_vtable_handle_new__resolve();").unwrap();
         writeln!(out, "        let value = ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const {vtable_name} as *const core::ffi::c_void, user_data: Box::into_raw(Box::new(self)) as *const core::ffi::c_void }};").unwrap();
         writeln!(out, "        unsafe {{ ffier::CallbackHandle::from_raw({prefix}_vtable_handle_new({type_tag}, value.vtable_ptr, value.user_data), destroy) }}").unwrap();
         writeln!(out, "    }}").unwrap();
@@ -222,6 +225,7 @@ pub(super) fn emit_default_dispatch_body(
     emit_call_body(
         out,
         dispatch_fn,
+        None,
         Some(
             "&mut __temp as *mut ffier::FfierHandle<ffier::VtableHandle> as *mut core::ffi::c_void",
         ),
