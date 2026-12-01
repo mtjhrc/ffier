@@ -8,7 +8,6 @@ use crate::calls::emit_call_body;
 use crate::cfg::emit_cfg_attr;
 use crate::ffi::{ExternFn, SymbolInfo, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
 use crate::signature::build_trait_method_sig;
-use crate::thread_safety::emit_thread_safety_impls;
 
 use super::vtable::{emit_vtable_constructor, emit_vtable_struct};
 
@@ -21,7 +20,6 @@ pub(crate) fn emit_implementable_trait(
     let entry = lib.type_entry(&tr.name).unwrap();
     let type_tag = entry.type_tag.unwrap();
     let vtable_name = &tr.vtable_struct_name;
-    let wrapper_name = &tr.wrapper_name;
     // Trait definition
     let bounds = tr
         .thread_safety
@@ -117,40 +115,6 @@ pub(crate) fn emit_implementable_trait(
         tr.cfg.as_ref(),
         symbols,
     );
-
-    // Wrapper struct
-    emit_cfg_attr(out, tr.cfg.as_ref());
-    writeln!(out, "pub struct {wrapper_name}<'callback>(*mut core::ffi::c_void, core::marker::PhantomData<&'callback mut ()>);").unwrap();
-    emit_thread_safety_impls(
-        out,
-        wrapper_name,
-        "<'callback>",
-        tr.thread_safety,
-        tr.cfg.as_ref(),
-    );
-    writeln!(out).unwrap();
-    emit_cfg_attr(out, tr.cfg.as_ref());
-    writeln!(out, "impl {wrapper_name}<'_> {{").unwrap();
-    writeln!(out, "    #[doc(hidden)]").unwrap();
-    writeln!(out, "    /// # Safety").unwrap();
-    writeln!(
-        out,
-        "    /// Callee must destroy this handle exactly once within its callback lifetime."
-    )
-    .unwrap();
-    writeln!(out, "    pub unsafe fn __into_raw(self) -> *mut core::ffi::c_void {{ let this = std::mem::ManuallyDrop::new(self); this.0 }}").unwrap();
-    writeln!(out, "}}").unwrap();
-    writeln!(out).unwrap();
-    emit_cfg_attr(out, tr.cfg.as_ref());
-    writeln!(out, "impl Drop for {wrapper_name}<'_> {{").unwrap();
-    writeln!(
-        out,
-        "    fn drop(&mut self) {{ unsafe {{ {}(self.0) }} }}",
-        tr.destroy_ffi_name
-    )
-    .unwrap();
-    writeln!(out, "}}").unwrap();
-    writeln!(out).unwrap();
 }
 
 /// Keep raw extraction unsafe; safe handles carry the value's borrow lifetime.
