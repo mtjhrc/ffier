@@ -17,6 +17,7 @@
 - Exported enums and bitflags defined in a submodule of another crate need
   `#[ffier::reexport]` at that crate's root, like handles.
 - Reject exported `unsafe fn`s; `ffier::Error::result` is an `unsafe fn`.
+- `FfiError` rejects duplicate codes and messages containing NUL.
 - `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
