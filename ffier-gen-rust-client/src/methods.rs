@@ -58,20 +58,14 @@ fn emit_method_body(
     let by_value_self = m.receiver == Receiver::Value;
     let replaces_self = by_value_self && m.ret.replaces_self(&lib.type_registry);
 
-    // Handle extraction for by-value self
-    if replaces_self {
-        writeln!(
-            out,
-            "        let mut __handle = {{ let this = std::mem::ManuallyDrop::new(self); this.0 }};"
-        )
-        .unwrap();
+    // Handle extraction for by-value self, after the symbol resolves.
+    let receiver_pre = if replaces_self {
+        Some("let mut __handle = { let this = std::mem::ManuallyDrop::new(self); this.0 };")
     } else if by_value_self {
-        writeln!(
-            out,
-            "        let __handle = {{ let this = std::mem::ManuallyDrop::new(self); this.0 }};"
-        )
-        .unwrap();
-    }
+        Some("let __handle = { let this = std::mem::ManuallyDrop::new(self); this.0 };")
+    } else {
+        None
+    };
 
     let self_arg = match m.receiver {
         Receiver::None => None,
@@ -93,6 +87,7 @@ fn emit_method_body(
     emit_call_body(
         out,
         ffi_name,
+        receiver_pre,
         self_arg,
         &m.params,
         &m.ret,
