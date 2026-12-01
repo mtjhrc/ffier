@@ -326,9 +326,12 @@ pub(super) fn generate_self_dispatch_bridge(
 
                 let (base_call, pre_binding) = if m.raw_handle() {
                     (
+                        // SAFETY: this branch runs only for a handle tagged `#ty`.
                         quote! {
-                            <#ty as #trait_path>::#method_name(
-                                handle as *const ffier::FfierHandle<#ty> #(, #converted_args)*)
+                            unsafe {
+                                <#ty as #trait_path>::#method_name(
+                                    handle as *const ffier::FfierHandle<#ty> #(, #converted_args)*)
+                            }
                         },
                         quote! {},
                     )
