@@ -19,6 +19,8 @@
 - Reject exported `unsafe fn`s; `ffier::Error::result` is an `unsafe fn`.
 - `FfiError` rejects duplicate codes and messages containing NUL.
 - `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
+- Generated client error enums are `#[non_exhaustive]`. An enum marked
+  `#[ffier(unknown)]` gets an `Unknown` variant for unrecognized codes.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
 

@@ -422,6 +422,7 @@ pub struct MetaError {
     /// Stable type tag assigned in `library_definition!`. Nonzero when set.
     pub type_tag: u32,
     pub variants: Vec<MetaErrorVariant>,
+    pub unknown: bool,
 }
 
 impl HasPrefix for MetaError {
@@ -1299,12 +1300,22 @@ impl syn::parse::Parse for MetaError {
         })?;
         parse_comma(input)?;
 
+        let unknown = if input.is_empty() {
+            false
+        } else {
+            expect_key(input, "unknown")?;
+            let unknown = input.parse::<syn::LitBool>()?.value;
+            parse_comma(input)?;
+            unknown
+        };
+
         Ok(MetaError {
             name,
             path,
             prefix,
             type_tag,
             variants,
+            unknown,
         })
     }
 }

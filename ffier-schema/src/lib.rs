@@ -839,6 +839,9 @@ pub struct ErrorType {
     /// Rust enum name — key into `type_registry`.
     pub name: String,
     pub variants: Vec<ErrorVariant>,
+    /// Generate an `Unknown` client variant for unrecognized codes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 /// A variant of an error enum.
