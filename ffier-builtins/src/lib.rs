@@ -53,12 +53,16 @@ pub trait Error {
     #[ffier(index = 1)]
     fn message(&self, writer: &mut impl PushStr);
 
+    /// The packed result constant for the error behind `handle`.
+    ///
+    /// # Safety
+    /// `handle` must point to a live handle holding a `Self`.
     #[ffier(index = 2, raw_handle)]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    fn result(handle: *const FfierHandle<Self>) -> u64
+    unsafe fn result(handle: *const FfierHandle<Self>) -> u64
     where
         Self: Sized,
     {
+        // SAFETY: the caller guarantees a live handle holding a `Self`.
         let h = unsafe { &*handle };
         ffier_result(h.type_tag, h.value.code())
     }

@@ -1515,6 +1515,8 @@ static void abort_case(const char* name) {
         ft_error_forwarder_destroy(callback);
     } else if (strcmp(name, "null-handle-without-error") == 0) {
         roundtrip_reported_error(1);
+    } else if (strcmp(name, "error-result-wrong-type") == 0) {
+        ft_error_result((FtError)ft_widget_new());
     } else if (strcmp(name, "consume-wrong-type") == 0) {
         ft_gadget_value((FtGadget)ft_widget_new());
     } else if (strcmp(name, "borrow-wrong-type") == 0) {
@@ -1542,7 +1544,8 @@ static const char* const g_abort_cases[] = {
     "consume-wrong-type", "payload-code-only", "code-mismatch", "wrong-error-type",
     "other-tag-code-only", "unknown-code-only", "null-handle-without-error",
     "success-with-error", "borrow-wrong-type", "borrow-mut-wrong-type",
-    "trait-impl-wrong-receiver", "null-receiver", "null-borrow", "foreign-mut-replaced",
+    "trait-impl-wrong-receiver", "null-receiver", "null-borrow", "error-result-wrong-type",
+    "foreign-mut-replaced",
 };
 
 #ifndef _WIN32
