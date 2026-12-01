@@ -218,10 +218,7 @@ impl<Tok> IntoC<Tok> for &str {
 }
 impl<Tok> FromC<Tok> for &str {
     unsafe fn from_c(repr: FfierBytes) -> Self {
-        unsafe {
-            let bytes = core::slice::from_raw_parts(repr.data, repr.len);
-            core::str::from_utf8_unchecked(bytes)
-        }
+        unsafe { core::str::from_utf8_unchecked(repr.into_bytes()) }
     }
 }
 impl<Tok> FfiBorrow<Tok> for &str {
@@ -247,10 +244,7 @@ impl<Tok> FromC<Tok> for Option<&str> {
         if repr.data.is_null() {
             None
         } else {
-            unsafe {
-                let bytes = core::slice::from_raw_parts(repr.data, repr.len);
-                Some(core::str::from_utf8_unchecked(bytes))
-            }
+            unsafe { Some(core::str::from_utf8_unchecked(repr.into_bytes())) }
         }
     }
 }
@@ -295,11 +289,7 @@ impl<Tok> IntoC<Tok> for &[u8] {
 }
 impl<Tok> FromC<Tok> for &[u8] {
     unsafe fn from_c(repr: FfierBytes) -> Self {
-        if repr.data.is_null() {
-            &[]
-        } else {
-            unsafe { core::slice::from_raw_parts(repr.data, repr.len) }
-        }
+        unsafe { repr.into_bytes() }
     }
 }
 
@@ -741,6 +731,43 @@ mod windows_handle {
                 Some(unsafe { BorrowedHandle::borrow_raw(handle) })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bytes_tests {
+    use super::*;
+
+    struct Tok;
+
+    /// C may pass `{NULL, 0}` (what `PREFIX_STR(NULL)` builds) for an empty
+    /// string; it must not reach `from_raw_parts` with a null pointer.
+    #[test]
+    fn a_null_empty_string_is_empty() {
+        let empty: &str = unsafe { <&str as FromC<Tok>>::from_c(FfierBytes::EMPTY) };
+        assert_eq!(empty, "");
+        let bytes: &[u8] = unsafe { <&[u8] as FromC<Tok>>::from_c(FfierBytes::EMPTY) };
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be null")]
+    fn null_bytes_with_a_length_are_rejected() {
+        let bytes = FfierBytes {
+            data: core::ptr::null(),
+            len: 3,
+        };
+        let _ = unsafe { <&str as FromC<Tok>>::from_c(bytes) };
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be null")]
+    fn null_mutable_bytes_with_a_length_are_rejected() {
+        let bytes = FfierMutBytes {
+            data: core::ptr::null_mut(),
+            len: 3,
+        };
+        let _ = unsafe { <&mut [u8] as FromC<Tok>>::from_c(bytes) };
     }
 }
 

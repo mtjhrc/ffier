@@ -165,8 +165,7 @@ pub(crate) fn lift_param(
                     let #binding: Vec<&str> = {
                         let __slice = #slice;
                         __slice.iter().map(|b| unsafe {
-                            core::str::from_utf8_unchecked(
-                                core::slice::from_raw_parts(b.data, b.len))
+                            core::str::from_utf8_unchecked(b.into_bytes())
                         }).collect()
                     };
                 }],

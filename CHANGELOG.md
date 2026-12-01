@@ -37,6 +37,7 @@
 - `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
   a new handle; they used to drop it.
 - The bridge checks that each type the schema names is the type it uses.
+- A `{NULL, 0}` string or byte slice reads as empty.
 
 ## 0.3.1
 
