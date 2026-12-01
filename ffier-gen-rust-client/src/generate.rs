@@ -170,7 +170,7 @@ pub fn generate(lib: &Library) -> String {
             .errors
             .iter()
             .flat_map(|error| &error.variants)
-            .any(|variant| variant.data.fields().is_empty())
+            .any(|variant| variant.unknown || variant.data.fields().is_empty())
         {
             error_fns.push(extern_fn_private(
                 &format!("{}_result_message", lib.prefix),

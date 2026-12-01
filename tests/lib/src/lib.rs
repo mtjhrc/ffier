@@ -69,8 +69,9 @@ pub enum TestError {
     NumericError(i32),
     /// An unrecoverable error carrying an arbitrary `anyhow` error chain.
     /// The inner value is Rust-only and not marshalled across FFI (`opaque`).
+    /// Generated clients also map codes they do not know to it.
     #[error(transparent)]
-    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque))]
+    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque, unknown))]
     Fatal(anyhow::Error),
     #[error("mixed error: {0}, {1}, {2}")]
     #[cfg_attr(feature = "ffi", ffier(code = 6))]

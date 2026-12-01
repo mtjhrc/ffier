@@ -13,6 +13,15 @@ mod tests {
     fn fieldless_display_uses_variant_name_when_static_message_is_omitted() {
         assert_eq!(ForeignError::Invalid().to_string(), "Invalid");
     }
+
+    #[test]
+    #[should_panic(expected = "unknown ForeignError error code 999")]
+    fn unknown_error_code_panics_without_opt_in() {
+        let tag = ffier::compose_tag(2, 1);
+        unsafe {
+            ForeignError::from_ffi(ffier::ffier_result(tag, 999), core::ptr::null_mut());
+        }
+    }
 }
 
 /// Explicit initialization for the shared client test harnesses.

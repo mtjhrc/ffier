@@ -811,6 +811,35 @@ mod tests {
         assert_eq!(longer.to_string(), "planes");
     }
 
+    /// A code these bindings do not know (a newer library's variant) lands in
+    /// the catch-all with its code, displayed through the library, and dropped
+    /// without a handle.
+    #[test]
+    fn unknown_error_code_is_preserved() {
+        init();
+        let tag = ffier::compose_tag(1, 1);
+        let err =
+            unsafe { TestError::from_ffi(ffier::ffier_result(tag, 999), core::ptr::null_mut()) };
+        match &err {
+            TestError::Fatal(fatal) => assert_eq!(fatal.code(), 999),
+            other => panic!("expected the catch-all, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), "unknown test error error");
+
+        // A recognized payload variant reads its fields through the handle, so
+        // importing one without a handle panics instead of building it.
+        let null_payload = std::panic::catch_unwind(|| unsafe {
+            TestError::from_ffi((u64::from(tag) << 32) | 1, core::ptr::null_mut())
+        });
+        assert!(null_payload.is_err());
+
+        // The catch-all's own code still arrives as itself.
+        match Widget::new().fail_with_opaque(false).unwrap_err() {
+            TestError::Fatal(fatal) => assert_eq!(fatal.code(), 5),
+            other => panic!("expected Fatal, got {other:?}"),
+        }
+    }
+
     #[test]
     fn fixed_array_and_value_slice_round_trip() {
         init();
