@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::c_abi::token_for;
+use crate::c_abi::{foreign_reference, token_for};
 use crate::meta::{MetaParam, MetaParamKind, MetaTypePair};
 use crate::return_shape::is_borrowed_handle;
 
@@ -60,24 +60,19 @@ impl Leaf {
     /// the conversion is emitted.
     fn of(tp: &MetaTypePair, handle_types: &HashSet<String>, local_token: &TokenStream) -> Self {
         let tok = token_for(tp, local_token);
-        let parsed = syn::parse2::<syn::Type>(tp.rust_type.clone()).ok();
-        let reference = match &parsed {
-            Some(syn::Type::Reference(r)) => Some(r.mutability.is_some()),
-            _ => None,
-        };
-        let kind = match reference {
-            Some(mutable) if tp.foreign_crate.is_some() => LeafKind::ForeignRef {
-                target: borrowed_handle_target(tp),
-                mutable,
-            },
-            Some(_)
-                if parsed
-                    .as_ref()
-                    .is_some_and(|ty| is_borrowed_handle(ty, handle_types)) =>
-            {
-                LeafKind::NativeRef
+        let kind = if let Some(reference) = foreign_reference(tp) {
+            let target = reference.elem;
+            LeafKind::ForeignRef {
+                target: quote! { #target },
+                mutable: reference.mutability.is_some(),
             }
-            _ => LeafKind::Token,
+        } else if syn::parse2::<syn::Type>(tp.rust_type.clone())
+            .ok()
+            .is_some_and(|ty| is_borrowed_handle(&ty, handle_types))
+        {
+            LeafKind::NativeRef
+        } else {
+            LeafKind::Token
         };
         Self { tok, kind }
     }
@@ -95,23 +90,32 @@ impl Leaf {
                 pre: Vec::new(),
                 exprs: vec![lift_value(tok, raw)],
             },
-            // A foreign handle is lent for the call: wrap it in its client
-            // wrapper without taking ownership.
-            LeafKind::ForeignRef { target, mutable } => {
-                let binding = format_ident!("__{name}_foreign");
-                let (mutability, borrow) = if *mutable {
-                    (quote! { mut }, quote! { &mut * })
-                } else {
-                    (quote! {}, quote! { &* })
-                };
+            // C passes the handle itself, as for a local `&mut` handle. The
+            // slot checks after the call that the callee did not replace it.
+            LeafKind::ForeignRef {
+                target,
+                mutable: true,
+            } => {
+                let slot = format_ident!("__{name}_foreign");
                 Converted {
                     pre: vec![quote! {
-                        let #mutability #binding = core::mem::ManuallyDrop::new(
-                            <#target as ffier::ClientHandle<#tok>>::from_raw(#raw));
+                        let mut #slot = ffier::FfierForeignMutSlot::new(#raw);
                     }],
-                    exprs: vec![quote! { #borrow #binding }],
+                    exprs: vec![quote! {
+                        unsafe { #slot.borrow_mut::<#tok, #target>() }
+                    }],
                 }
             }
+            // A shared foreign borrow uses the incoming pointer as a local slot.
+            LeafKind::ForeignRef {
+                target,
+                mutable: false,
+            } => Converted {
+                pre: Vec::new(),
+                exprs: vec![quote! {
+                    unsafe { <#target as ffier::ClientHandle<#tok>>::borrow_handle(&#raw) }
+                }],
+            },
         }
     }
 
@@ -126,7 +130,7 @@ impl Leaf {
             LeafKind::NativeRef => quote! {
                 compile_error!("ffier: vtable callbacks cannot take a borrowed handle argument yet")
             },
-            // The client wrapper holds the foreign handle pointer.
+            // The handle itself, shared or mutable, as for a local handle.
             LeafKind::ForeignRef { target, .. } => quote! {
                 <#target as ffier::ClientHandle<#tok>>::as_handle(#value)
             },
@@ -155,9 +159,7 @@ pub(crate) fn lift_param(
     };
     match &p.kind {
         MetaParamKind::Regular(tp) => {
-            let mut converted = Leaf::of(tp, handle_types, local_token).lift(&quote! { #id }, id);
-            converted.pre.splice(0..0, foreign_c_name_assert(tp));
-            converted
+            Leaf::of(tp, handle_types, local_token).lift(&quote! { #id }, id)
         }
         MetaParamKind::StrSlice => {
             let slice = lift_slice();
@@ -222,32 +224,5 @@ pub(crate) fn lower_arg(
             pre: Vec::new(),
             exprs: vec![quote! { core::ptr::null_mut() }],
         },
-    }
-}
-
-/// For a foreign handle, a compile-time check that the user-provided C
-/// name matches the foreign crate's.
-fn foreign_c_name_assert(tp: &MetaTypePair) -> Option<TokenStream> {
-    let foreign_crate = tp.foreign_crate.as_ref()?;
-    let c_name = tp.foreign_c_name.as_ref()?;
-    let target = borrowed_handle_target(tp);
-    let tok = crate::ffi_traits::token_of(foreign_crate);
-    let msg = format!("foreign c_name mismatch for `{target}`: expected \"{c_name}\"");
-    Some(quote! {
-        const _: () = assert!(
-            ffier::const_str_eq(<#target as ffier::FfiHandle<#tok>>::C_HANDLE_NAME, #c_name),
-            #msg,
-        );
-    })
-}
-
-/// Strip the Rust reference from the bridge type of a foreign handle.
-fn borrowed_handle_target(tp: &MetaTypePair) -> TokenStream {
-    match syn::parse2::<syn::Type>(tp.bridge_type.clone()) {
-        Ok(syn::Type::Reference(reference)) => {
-            let target = &reference.elem;
-            quote! { #target }
-        }
-        _ => tp.bridge_type.clone(),
     }
 }

@@ -99,7 +99,7 @@ fn schema() -> Library {
 #[test]
 fn platform_wrappers_keep_platform_guards_in_dynamic_clients() {
     let source = generate(&schema());
-    assert!(source.contains("#[cfg(windows)]\npub struct WindowsOwner"));
+    assert!(source.contains("#[cfg(windows)]\n#[repr(transparent)]\npub struct WindowsOwner"));
     assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
 }
 

@@ -362,11 +362,15 @@ pub enum MetaReturn {
     Never,
     ResultNeverOk {
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
     Value(MetaTypePair),
     Result {
         ok: Option<MetaTypePair>,
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
 }
 
@@ -402,7 +406,12 @@ pub enum MetaErrorVariantData {
 }
 
 pub enum MetaErrorField {
-    Typed(TokenStream),
+    /// A marshalled field: its type as written, and the definition-site alias
+    /// the bridge uses to check that the schema names the same type.
+    Typed {
+        rust_type: TokenStream,
+        bridge_type: TokenStream,
+    },
     Opaque,
 }
 
@@ -418,7 +427,10 @@ impl ToTokens for MetaErrorVariantData {
 impl ToTokens for MetaErrorField {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         tokens.extend(match self {
-            Self::Typed(ty) => quote! { typed(#ty) },
+            Self::Typed {
+                rust_type,
+                bridge_type,
+            } => quote! { typed(rust_type = (#rust_type), bridge_type = (#bridge_type),) },
             Self::Opaque => quote! { opaque },
         });
     }
@@ -430,6 +442,7 @@ impl ToTokens for MetaErrorField {
 
 pub struct MetaEnum {
     pub name: Ident,
+    pub bridge_type: TokenStream,
     pub prefix: String,
     /// The `#[repr(...)]` integer type (e.g. "u32", "u64").
     pub repr: String,
@@ -458,6 +471,7 @@ pub struct MetaEnumVariant {
 /// invocations (Rust) or annotated `#define` groups (C) instead of plain enums.
 pub struct MetaBitflags {
     pub name: Ident,
+    pub bridge_type: TokenStream,
     pub prefix: String,
     /// The underlying integer type (e.g. "u32", "u64").
     pub repr: String,
@@ -479,6 +493,7 @@ impl HasPrefix for MetaBitflags {
 /// A fixed-layout `#[repr(C)]` struct exported by value.
 pub struct MetaValueStruct {
     pub name: Ident,
+    pub bridge_type: TokenStream,
     pub prefix: String,
     pub fields: Vec<MetaValueField>,
     /// `#[cfg(...)]` predicate for the entire struct. `None` = unconditional.
@@ -487,6 +502,7 @@ pub struct MetaValueStruct {
 
 pub struct MetaValueField {
     pub name: Ident,
+    pub bridge_type: TokenStream,
     /// Field type tokens, only read by the schema generator.
     pub rust_type: TokenStream,
 }
@@ -1100,7 +1116,13 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
-                Ok(MetaReturn::ResultNeverOk { err_ident })
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(MetaReturn::ResultNeverOk {
+                    err_ident,
+                    err_type,
+                })
             }
             "value" => {
                 let content;
@@ -1128,8 +1150,15 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
 
-                Ok(MetaReturn::Result { ok, err_ident })
+                Ok(MetaReturn::Result {
+                    ok,
+                    err_ident,
+                    err_type,
+                })
             }
             other => Err(syn::Error::new(
                 kind.span(),
@@ -1225,7 +1254,20 @@ impl syn::parse::Parse for MetaErrorField {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let kind: Ident = input.parse()?;
         match kind.to_string().as_str() {
-            "typed" => Ok(Self::Typed(parse_parenthesized_tokens(input)?)),
+            "typed" => {
+                let content;
+                syn::parenthesized!(content in input);
+                expect_key(&content, "rust_type")?;
+                let rust_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                expect_key(&content, "bridge_type")?;
+                let bridge_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(Self::Typed {
+                    rust_type,
+                    bridge_type,
+                })
+            }
             "opaque" => Ok(Self::Opaque),
             _ => Err(syn::Error::new(kind.span(), "expected `typed` or `opaque`")),
         }
@@ -1247,6 +1289,10 @@ impl syn::parse::Parse for MetaEnum {
 
         expect_key(input, "name")?;
         let name: Ident = input.parse()?;
+        parse_comma(input)?;
+
+        expect_key(input, "bridge_type")?;
+        let bridge_type = parse_parenthesized_tokens(input)?;
         parse_comma(input)?;
 
         expect_key(input, "prefix")?;
@@ -1276,6 +1322,7 @@ impl syn::parse::Parse for MetaEnum {
 
         Ok(MetaEnum {
             name,
+            bridge_type,
             prefix,
             repr,
             variants,
@@ -1299,6 +1346,10 @@ impl syn::parse::Parse for MetaBitflags {
 
         expect_key(input, "name")?;
         let name: Ident = input.parse()?;
+        parse_comma(input)?;
+
+        expect_key(input, "bridge_type")?;
+        let bridge_type = parse_parenthesized_tokens(input)?;
         parse_comma(input)?;
 
         expect_key(input, "prefix")?;
@@ -1328,6 +1379,7 @@ impl syn::parse::Parse for MetaBitflags {
 
         Ok(MetaBitflags {
             name,
+            bridge_type,
             prefix,
             repr,
             variants,
@@ -1353,6 +1405,10 @@ impl syn::parse::Parse for MetaValueStruct {
         let name: Ident = input.parse()?;
         parse_comma(input)?;
 
+        expect_key(input, "bridge_type")?;
+        let bridge_type = parse_parenthesized_tokens(input)?;
+        parse_comma(input)?;
+
         expect_key(input, "prefix")?;
         let prefix = parse_string(input)?;
         parse_comma(input)?;
@@ -1364,11 +1420,15 @@ impl syn::parse::Parse for MetaValueStruct {
             expect_key(&inner, "name")?;
             let field_name: Ident = inner.parse()?;
             parse_comma(&inner)?;
+            expect_key(&inner, "bridge_type")?;
+            let bridge_type = parse_parenthesized_tokens(&inner)?;
+            parse_comma(&inner)?;
             expect_key(&inner, "rust_type")?;
             let rust_type = parse_parenthesized_tokens(&inner)?;
             parse_comma(&inner)?;
             Ok(MetaValueField {
                 name: field_name,
+                bridge_type,
                 rust_type,
             })
         })?;
@@ -1378,6 +1438,7 @@ impl syn::parse::Parse for MetaValueStruct {
 
         Ok(MetaValueStruct {
             name,
+            bridge_type,
             prefix,
             fields,
             cfg_predicate,

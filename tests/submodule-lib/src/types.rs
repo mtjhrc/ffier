@@ -3,6 +3,10 @@ pub struct Counter {
     value: i32,
 }
 
+mod aliases {
+    pub type Counter = super::Counter;
+}
+
 impl Default for Counter {
     fn default() -> Self {
         Self::new()
@@ -53,7 +57,7 @@ impl Doubler {
         Self
     }
 
-    pub fn double(&self, counter: &Counter) -> i32 {
+    pub fn double(&self, counter: &aliases::Counter) -> i32 {
         counter.value * 2
     }
 

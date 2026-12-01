@@ -631,6 +631,10 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
             }
         })
         .collect();
+    let local_token = crate::ffi_traits::local_token();
+    let foreign_assertions = own_non_raw
+        .iter()
+        .filter_map(|m| crate::c_abi::assert_foreign_method(m, &local_token));
 
     let output = quote! {
         #[repr(C)]
@@ -650,6 +654,7 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
 
             #(#handle_assertions)*
             #(#borrowed_return_asserts)*
+            #(#foreign_assertions)*
 
             impl #trait_path #trait_generics for #wrapper<'_> {
                 #(#own_method_impls)*
