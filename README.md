@@ -342,7 +342,8 @@ With `ptr + len`, the pointer borrows directly from the source -- no
 allocation, no copy, no ownership transfer.
 
 A convenience macro (`PREFIX_STR(s)`, e.g. `MYLIB_STR(s)`) is generated in
-the C header to construct these from string literals.
+the C header to construct these from string literals. `{NULL, 0}` is the empty
+string.
 
 ## Path representation
 
