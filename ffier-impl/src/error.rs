@@ -33,7 +33,20 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
             .into();
     }
 
+    let unknown = match parse_error_unknown(&input.attrs) {
+        Ok(unknown) => unknown,
+        Err(error) => return error.to_compile_error().into(),
+    };
+
     for variant in &data_enum.variants {
+        if unknown && variant.ident == "Unknown" {
+            return syn::Error::new_spanned(
+                &variant.ident,
+                "FfiError: #[ffier(unknown)] reserves `Unknown` in the generated client",
+            )
+            .to_compile_error()
+            .into();
+        }
         if matches!(variant.fields, syn::Fields::Named(_)) {
             return syn::Error::new_spanned(
                 variant,
@@ -298,6 +311,7 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
                     prefix = $prefix,
                     type_tag = $type_tag,
                     variants = [#(#variant_meta_tokens),*],
+                    unknown = #unknown,
                 } $(, $($rest)*)? }
             };
         }
@@ -307,6 +321,20 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
     };
 
     output.into()
+}
+
+fn parse_error_unknown(attrs: &[syn::Attribute]) -> syn::Result<bool> {
+    let mut unknown = false;
+    for attr in attrs.iter().filter_map(extract_ffier_attr) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("unknown") {
+                return Err(meta.error("expected `unknown` on an FfiError enum"));
+            }
+            unknown = true;
+            Ok(())
+        })?;
+    }
+    Ok(unknown)
 }
 
 pub(crate) struct FfierVariantAttrs {

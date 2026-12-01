@@ -166,12 +166,13 @@ pub fn generate(lib: &Library) -> String {
                 String::new(),
             ),
         ];
-        if lib
-            .errors
-            .iter()
-            .flat_map(|error| &error.variants)
-            .any(|variant| variant.data.fields().is_empty())
-        {
+        if lib.errors.iter().any(|error| {
+            error.unknown
+                || error
+                    .variants
+                    .iter()
+                    .any(|variant| variant.data.fields().is_empty())
+        }) {
             error_fns.push(extern_fn_private(
                 &format!("{}_result_message", lib.prefix),
                 vec!["r: ffier::FfierResult".to_string()],

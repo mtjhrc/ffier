@@ -140,6 +140,7 @@ pub(super) fn convert_error(
 ) -> syn::Result<ffier_schema::ErrorType> {
     Ok(ffier_schema::ErrorType {
         name: meta.name.to_string(),
+        unknown: meta.unknown,
         variants: meta
             .variants
             .iter()

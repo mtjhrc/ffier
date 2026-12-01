@@ -52,6 +52,7 @@ pub use never::{NeverCallback, NeverRun, captured_never_run, never_exit, run_nev
 
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(feature = "ffi", derive(ffier::FfiError))]
+#[cfg_attr(feature = "ffi", ffier(unknown))]
 #[non_exhaustive]
 pub enum TestError {
     #[error("not found: {0}")]

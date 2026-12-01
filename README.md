@@ -300,6 +300,12 @@ construct new ones. Mark a tuple field `#[ffier(opaque)]` to hide it, or mark
 the variant opaque to hide all its fields. Other fields remain inspectable.
 Payload errors use native `Display`, including details from opaque fields.
 
+Add `#[ffier(unknown)]` to the error enum to opt into a generated client
+`Unknown` variant. It keeps the original code and any native error handle.
+`Display` uses the error message vtable when a handle is present and the
+library's static message for code-only errors. Without the flag, an
+unrecognized code panics in the client.
+
 ## Opaque lifetime variance
 
 Every lifetime on an exported opaque type requires an explicit annotation:
