@@ -104,6 +104,17 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
             if mattrs.skip {
                 continue;
             }
+            // Trait dispatch calls a raw-handle method, override included; an
+            // impl has no per-type export for it.
+            if mattrs.raw_handle {
+                return syn::Error::new_spanned(
+                    &method.sig.ident,
+                    "ffier: an exported impl cannot export a raw_handle method; trait \
+                     dispatch already calls this override, so mark it #[ffier(skip)]",
+                )
+                .to_compile_error()
+                .into();
+            }
             // trait_impl methods are concrete overrides, not defaults
             match parse_method_sig(
                 &method.sig,
@@ -111,7 +122,7 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
                 &mut ctx,
                 None,
                 false,
-                mattrs.raw_handle,
+                false,
                 mattrs.foreign_return.as_ref(),
                 mattrs.foreign_return_c_name.as_deref(),
                 mattrs.returns_self,
