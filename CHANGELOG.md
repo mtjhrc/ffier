@@ -4,24 +4,13 @@
 
 ### Breaking changes
 
-- Remove handle slices. Exported functions can no longer take or return
-  `&[&T]` / `&[T]` of handle (or other non-primitive) types. Borrowed
-  handle-slice returns could not preserve their source lifetimes. Such
-  signatures are now rejected with a compile error. This removes
-  `FfierObjectArray`, `ffier_object_array_get`, `ffier_object_array_free`, the
-  `{prefix}_free_object_array` symbol, the C `ObjectArray` /
-  `ObjectArrayEntry` typedefs and `*_OBJECT_ARRAY_GET` macro, the generated
-  Rust `ForeignSlice`, and the schema's `Return::ObjectArray` and
-  `Blessing::ObjectArray`. `&[&str]`, `&[u8]` and primitive slices are
-  unaffected.
+- Remove handle slices (`&[&T]` / `&[T]` of handles) and their C and Rust
+  support types.
 - Rename the schema's `ExportedType::is_builder_type` to
   `replaces_self_by_value` and `Return::is_builder_self` to
   `Return::replaces_self`.
-- `library_definition!` no longer defines `FfiType`, `FfiHandle` and
-  `FfiBorrow` at the library crate root; the conversion traits now live in
-  `ffier`. Remove imports such as `use crate::{FfiBorrow, FfiType};` from
-  modules that define errors with typed payload fields; they are no longer
-  needed.
+- The conversion traits live in `ffier`; `library_definition!` no longer
+  defines them at the crate root.
 
 ### Fixed
 
