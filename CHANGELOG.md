@@ -19,6 +19,7 @@
 - A `&mut` foreign handle parameter is a pointer to the caller's handle in C,
   so a handle the callee replaces reaches the caller.
 - Reject exported `unsafe fn`s; `ffier::Error::result` is an `unsafe fn`.
+- `FfiError` rejects duplicate codes and messages containing NUL.
 - `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
