@@ -18,6 +18,7 @@
   crate need `#[ffier::reexport]` at that crate's root, like handles.
 - A `&mut` foreign handle parameter is a pointer to the caller's handle in C,
   so a handle the callee replaces reaches the caller.
+- `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
 
