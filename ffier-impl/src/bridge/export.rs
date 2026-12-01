@@ -317,15 +317,8 @@ pub(super) fn generate_trait_impl_bridge(
         };
         let converted_args = &cp.converted_args;
 
-        let base_call = if m.raw_handle() {
-            quote! {
-                <#struct_path as #trait_path>::#method_name(
-                    handle as *const ffier::FfierHandle<#struct_path> #(, #converted_args)*)
-            }
-        } else {
-            let borrow = borrow_from_handle(&quote! { #struct_path }, m.is_mut(), lib_crate);
-            quote! { { #borrow <#struct_path as #trait_path>::#method_name(obj, #(#converted_args),*) } }
-        };
+        let borrow = borrow_from_handle(&quote! { #struct_path }, m.is_mut(), lib_crate);
+        let base_call = quote! { { #borrow <#struct_path as #trait_path>::#method_name(obj, #(#converted_args),*) } };
         let call_expr = wrap_concrete_dispatch(
             base_call,
             &cp.concrete_dispatch_params,
