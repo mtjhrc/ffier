@@ -23,6 +23,7 @@
 - `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
 - Generated client error enums are `#[non_exhaustive]` with an `Unknown`
   variant for codes the bindings do not know.
+- Remove the generated client's unconstructible `Vtable{Trait}` types.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
 
