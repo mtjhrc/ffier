@@ -26,6 +26,15 @@ static void assert_ft_str_eq(FtStr s, const char* expected) {
     assert(memcmp(s.data, expected, s.len) == 0);
 }
 
+void foreign_mut_param_replaces_caller_handle(void) {
+    FlForeignItem item = ft_create_foreign_item(FT_STR("original"), 10);
+    ft_double_foreign_item_score(&item);
+    assert(ft_read_foreign_item_score(item) == 20);
+
+    ft_replace_foreign_item(&item, 42);
+    assert(ft_consume_foreign_item(item) == 42);
+}
+
 /* ===================================================================== */
 /* Fixed-layout value structs                                            */
 /* ===================================================================== */
@@ -1348,6 +1357,9 @@ int main(int argc, char** argv) {
     RUN_TEST(value_struct_optional_pointer_params);
     RUN_TEST(null_err_out_is_a_valid_caller_choice);
     RUN_TEST(value_struct_result_return_only);
+
+    printf("\n[foreign handles]\n");
+    RUN_TEST(foreign_mut_param_replaces_caller_handle);
 
     printf("\n[destroy]\n");
     RUN_TEST(destroy_handle);

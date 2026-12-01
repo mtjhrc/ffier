@@ -61,9 +61,33 @@ pub trait NativeHandle<Tok>: FfiHandle<Tok> {}
 
 /// A generated client wrapper around a handle pointer. `&T` passes the
 /// pointer the wrapper holds.
-pub trait ClientHandle<Tok>: FfiHandle<Tok> + Sized {
+///
+/// # Safety
+/// Implementations must wrap handles of the provider and type identified by
+/// `FfiHandle` and destroy owned handles through that provider. Handle slot
+/// methods must preserve the wrapper's layout and lifetime invariants. A valid
+/// replacement pointer written through the slot must become the owned handle.
+pub unsafe trait ClientHandle<Tok>: FfiHandle<Tok> + Sized {
     /// The wrapped handle pointer, still owned by `self`.
     fn as_handle(&self) -> *mut c_void;
+    /// The writable handle slot in `self`, valid while `self` is exclusively borrowed.
+    fn as_handle_slot(&mut self) -> *mut *mut c_void;
+
+    /// Borrow a handle from its pointer slot without taking ownership.
+    ///
+    /// # Safety
+    /// The slot must hold a valid handle of this type for the borrow and every
+    /// lifetime of `Self`. Access to the handle must respect the shared borrow.
+    unsafe fn borrow_handle(slot: &*mut c_void) -> &Self;
+
+    /// Borrow an owning handle slot, allowing the wrapper to be replaced.
+    ///
+    /// # Safety
+    /// The slot must hold a valid, uniquely owned handle of this type for
+    /// every lifetime of `Self`. Access must respect the exclusive borrow.
+    /// The caller resumes ownership of the handle in the slot after the borrow.
+    unsafe fn borrow_handle_mut(slot: &mut *mut c_void) -> &mut Self;
+
     /// Release the handle pointer without destroying it.
     fn into_raw(self) -> *mut c_void;
     /// Take ownership of a handle pointer.

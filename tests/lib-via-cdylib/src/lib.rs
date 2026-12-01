@@ -737,6 +737,15 @@ mod tests {
     }
 
     #[test]
+    fn foreign_mut_param_replaces_caller_handle() {
+        init();
+        let mut item = ffier_test_foreign_lib_via_cdylib::ForeignItem::new("original", 10);
+        replace_foreign_item(&mut item, 42);
+        assert_eq!(item.label(), "replacement");
+        assert_eq!(consume_foreign_item(item), 42);
+    }
+
+    #[test]
     fn foreign_by_value_param() {
         init();
         let item = ffier_test_foreign_lib_via_cdylib::ForeignItem::new("consumed", 33);

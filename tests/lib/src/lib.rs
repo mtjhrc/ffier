@@ -1932,6 +1932,16 @@ pub fn double_foreign_item_score(
     item.set_score(current * 2);
 }
 
+/// Drop the previous foreign item and replace the caller's wrapper.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn replace_foreign_item(
+    #[cfg_attr(feature = "ffi", ffier(foreign = ::ffier_test_foreign_lib_via_cdylib, c_name = "FlForeignItem"))]
+    item: &mut ForeignItem,
+    score: i32,
+) {
+    *item = ForeignItem::new("replacement", score);
+}
+
 /// Consume a foreign item and return its score (tests by-value foreign param).
 #[cfg_attr(feature = "ffi", ffier::export)]
 pub fn consume_foreign_item(
@@ -2167,6 +2177,7 @@ ffier::library_definition!("ft", library_tag = 1,
     fn apply_foreign_config,
     fn read_foreign_item_score,
     fn double_foreign_item_score,
+    fn replace_foreign_item,
     fn consume_foreign_item,
     fn create_foreign_item,
     fn create_foreign_config_checked,

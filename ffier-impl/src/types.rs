@@ -156,6 +156,14 @@ pub(crate) fn type_ident_name(ty: &Type) -> String {
         .unwrap_or_else(|| "Error".to_string())
 }
 
+/// Strip the invisible groups around a `macro_rules!` `$t:ty` capture.
+pub(crate) fn unwrap_invisible_group(mut ty: &Type) -> &Type {
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    ty
+}
+
 pub(crate) fn is_unit_type(ty: &Type) -> bool {
     matches!(ty, Type::Tuple(t) if t.elems.is_empty())
 }
@@ -231,7 +239,7 @@ pub(crate) fn is_box_str(tp: &syn::TypePath) -> bool {
             .is_some_and(|inner| matches!(inner, Type::Path(p) if p.path.is_ident("str")))
 }
 
-const PRIMITIVES: &[&str] = &[
+pub(crate) const PRIMITIVES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "bool", "f32", "f64",
 ];
 

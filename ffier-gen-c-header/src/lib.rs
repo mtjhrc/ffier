@@ -772,7 +772,12 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
         match &p.param_type {
             ParamType::Regular(type_ref) => {
                 let c_type = lib.c_type_of_ref(type_ref);
-                out.push(format!("{} {}", c_type, p.name));
+                let comment = if lib.uses_foreign_handle_slot(type_ref) {
+                    " /* writable slot. Callee may replace the handle. */"
+                } else {
+                    ""
+                };
+                out.push(format!("{} {}{comment}", c_type, p.name));
             }
             ParamType::Slice { c_params, .. } => {
                 for cp in c_params {

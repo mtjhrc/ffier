@@ -57,7 +57,15 @@ pub(crate) fn push_extern_params(
 ) {
     for p in params {
         match &p.param_type {
-            ParamType::Regular(tr) => out.push(names.render(&p.name, tr.c_repr_static(lib))),
+            ParamType::Regular(tr) => {
+                let repr = tr.c_repr_static(lib);
+                let ty = if lib.uses_foreign_handle_slot(tr) {
+                    format!("*mut {repr}")
+                } else {
+                    repr
+                };
+                out.push(names.render(&p.name, ty));
+            }
             ParamType::Slice { element, c_params } => {
                 let [ptr, len] = c_params.as_slice() else {
                     panic!("slice param `{}` must expand to pointer + length", p.name);

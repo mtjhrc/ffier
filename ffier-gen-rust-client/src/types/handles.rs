@@ -47,6 +47,7 @@ pub(crate) fn emit_exported_type(
 
     // Struct definition
     emit_cfg_attr(out, ty.cfg.as_ref());
+    writeln!(out, "#[repr(transparent)]").unwrap();
     if has_lifetimes {
         if lifetimes.len() > 1 {
             writeln!(out, "#[allow(clippy::type_complexity)]").unwrap();
@@ -102,14 +103,30 @@ pub(crate) fn emit_exported_type(
     writeln!(out).unwrap();
 
     emit_cfg_attr(out, cfg);
+    writeln!(out, "// SAFETY: This wrapper is transparent over its pointer. Drop calls its provider's destroy function.").unwrap();
     writeln!(
         out,
-        "impl{lt_params} ffier::ClientHandle<{TOKEN}> for {self_ty} {{"
+        "unsafe impl{lt_params} ffier::ClientHandle<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
         out,
         "    fn as_handle(&self) -> *mut core::ffi::c_void {{ self.0 }}"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    fn as_handle_slot(&mut self) -> *mut *mut core::ffi::c_void {{ core::ptr::from_mut(self).cast() }}"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    unsafe fn borrow_handle(slot: &*mut core::ffi::c_void) -> &Self {{ unsafe {{ &*core::ptr::from_ref(slot).cast::<Self>() }} }}"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "    unsafe fn borrow_handle_mut(slot: &mut *mut core::ffi::c_void) -> &mut Self {{ unsafe {{ &mut *core::ptr::from_mut(slot).cast::<Self>() }} }}"
     )
     .unwrap();
     writeln!(

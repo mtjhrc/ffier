@@ -90,8 +90,6 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
     let helper_mod_name = format_ident!("_ffier_value_{value_snake}");
     let mut ctx = AliasContext::new(helper_mod_name.clone());
     let mut field_meta = Vec::new();
-    let mut field_names = Vec::new();
-    let mut field_types = Vec::new();
     for field in &fields.named {
         if let Some(attr) = field
             .attrs
@@ -131,9 +129,10 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
             .to_compile_error()
             .into();
         }
-        field_meta.push(quote! { { name = #field_name, rust_type = (#field_ty), } });
-        field_names.push(field_name);
-        field_types.push(ctx.alias_tokens(field_ty));
+        let bridge_type = ctx.alias_tokens(field_ty);
+        field_meta.push(quote! {
+            { name = #field_name, bridge_type = (#bridge_type), rust_type = (#field_ty), }
+        });
     }
 
     // Resolve the struct at its definition site without requiring a root re-export.
@@ -218,6 +217,7 @@ pub(super) fn exportable_value_struct(input: ItemStruct, export_cfg: &ExportCfg)
                 $callback! { {
                     @exported_value,
                     name = #name,
+                    bridge_type = (#value_type),
                     prefix = $prefix,
                     fields = [#(#field_meta),*],
                     #cfg_pred_tokens

@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
-use crate::meta::{MetaMethod, MetaParamKind, MetaTypePair};
+use crate::meta::{MetaMethod, MetaParamKind, MetaReturn, MetaTypePair, erase_lifetimes};
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
+use crate::types::unwrap_invisible_group;
 
 /// A single parameter of a C signature.
 pub(crate) struct CParam {
@@ -33,6 +34,89 @@ pub(crate) fn token_for(tp: &MetaTypePair, local_token: &TokenStream) -> TokenSt
     }
 }
 
+/// A borrowed foreign wrapper, resolved in the bridge's scope.
+pub(crate) fn foreign_reference(tp: &MetaTypePair) -> Option<syn::TypeReference> {
+    tp.foreign_crate.as_ref()?;
+    let ty = syn::parse2(tp.bridge_type.clone()).ok()?;
+    match unwrap_invisible_group(&ty) {
+        syn::Type::Reference(reference) => Some(reference.clone()),
+        _ => None,
+    }
+}
+
+/// Require exact type identity, including invariance in any embedded lifetimes.
+pub(crate) fn assert_same_type(actual: &TokenStream, expected: &TokenStream) -> TokenStream {
+    quote! {
+        let _: ::core::marker::PhantomData<fn(#expected) -> #expected> =
+            ::core::marker::PhantomData::<fn(#actual) -> #actual>;
+    }
+}
+
+/// Check the foreign wrappers that generated bindings will use for this method.
+pub(crate) fn assert_foreign_method(
+    m: &MetaMethod,
+    local_token: &TokenStream,
+) -> Option<TokenStream> {
+    let ret = match &m.ret {
+        MetaReturn::Value(tp) | MetaReturn::Result { ok: Some(tp), .. } => Some(tp),
+        _ => None,
+    };
+    let checks: Vec<_> = m
+        .params
+        .iter()
+        .filter_map(|param| match &param.kind {
+            MetaParamKind::Regular(tp) => Some(tp),
+            _ => None,
+        })
+        .chain(ret)
+        .filter_map(|tp| assert_foreign_type(tp, local_token))
+        .collect();
+    if checks.is_empty() {
+        return None;
+    }
+    let cfg = m.cfg_attr();
+    Some(quote! {
+        #cfg
+        const _: () = { #(#checks)* };
+    })
+}
+
+fn assert_foreign_type(tp: &MetaTypePair, local_token: &TokenStream) -> Option<TokenStream> {
+    let foreign_crate = tp.foreign_crate.as_ref()?;
+    let c_name = tp.foreign_c_name.as_ref()?;
+    let tok = token_for(tp, local_token);
+    let target = match foreign_reference(tp) {
+        Some(reference) => {
+            let elem = reference.elem;
+            quote! { #elem }
+        }
+        None => tp.bridge_type.clone(),
+    };
+    let identity = foreign_wrapper_type(tp, foreign_crate).map(|ty| assert_same_type(&target, &ty));
+    let msg = format!("foreign c_name mismatch for `{target}`: expected \"{c_name}\"");
+    Some(quote! {{
+        fn require_client_handle<T: ffier::ClientHandle<#tok> +
+            ffier::FfiType<#tok, CRepr = *mut core::ffi::c_void>>() {}
+        let _: fn() = require_client_handle::<#target>;
+        assert!(ffier::const_str_eq(<#target as ffier::FfiHandle<#tok>>::C_HANDLE_NAME, #c_name), #msg);
+        #identity
+    }})
+}
+
+/// The schema names the wrapper by its last path segment in the annotated crate.
+fn foreign_wrapper_type(tp: &MetaTypePair, foreign_crate: &TokenStream) -> Option<TokenStream> {
+    let ty = erase_lifetimes(&syn::parse2(tp.rust_type.clone()).ok()?);
+    let ty = match unwrap_invisible_group(&ty) {
+        syn::Type::Reference(reference) => unwrap_invisible_group(&reference.elem),
+        ty => ty,
+    };
+    let syn::Type::Path(ty) = ty else {
+        return None;
+    };
+    let segment = ty.path.segments.last()?;
+    Some(quote! { #foreign_crate::#segment })
+}
+
 /// `<T as FfiType<Tok>>::CRepr` for a bridge type.
 fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
     quote! { <#ty as ffier::FfiType<#tok>>::CRepr }
@@ -54,10 +138,13 @@ pub(crate) fn c_signature(
     for p in &method.params {
         match &p.kind {
             MetaParamKind::Regular(tp) => {
-                push(
-                    p.name.clone(),
-                    c_repr(&tp.bridge_type, &token_for(tp, local_token)),
-                );
+                let repr = c_repr(&tp.bridge_type, &token_for(tp, local_token));
+                let ty = if foreign_reference(tp).is_some_and(|r| r.mutability.is_some()) {
+                    quote! { *mut #repr }
+                } else {
+                    repr
+                };
+                push(p.name.clone(), ty);
             }
             MetaParamKind::ImplTrait { .. } => {
                 push(p.name.clone(), quote! { *mut core::ffi::c_void })

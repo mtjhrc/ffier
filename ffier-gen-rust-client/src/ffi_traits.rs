@@ -27,11 +27,9 @@ fn token(tr: &TypeRef, lib: &Library) -> String {
     }
 }
 
-fn is_borrowed_handle(tr: &TypeRef, lib: &Library) -> bool {
-    tr.ref_kind != RefKind::None
-        && lib
-            .type_entry(&tr.type_name)
-            .is_some_and(|entry| entry.kind.is_handle())
+fn is_handle(tr: &TypeRef, lib: &Library) -> bool {
+    lib.type_entry(&tr.type_name)
+        .is_some_and(|entry| entry.kind.is_handle())
 }
 
 fn render_client_type(tr: &TypeRef, render: impl FnOnce() -> String) -> String {
@@ -85,9 +83,14 @@ impl TypeRefExt for TypeRef {
     fn convert_into_c(&self, lib: &Library, arg: &str) -> String {
         render_client_type(self, || {
             let tok = token(self, lib);
-            if is_borrowed_handle(self, lib) {
-                // Keep the borrow's lifetime when lending a handle.
-                format!("ffier::ClientHandle::<{tok}>::as_handle({arg})")
+            if lib.uses_foreign_handle_slot(self) {
+                format!("ffier::ClientHandle::<{tok}>::as_handle_slot({arg})")
+            } else if is_handle(self, lib) {
+                let method = match self.ref_kind {
+                    RefKind::None => "into_raw",
+                    RefKind::Shared | RefKind::Mut => "as_handle",
+                };
+                format!("ffier::ClientHandle::<{tok}>::{method}({arg})")
             } else {
                 let ty = self.to_rust_type();
                 format!("<{ty} as ffier::IntoC<{tok}>>::into_c({arg})")
@@ -97,7 +100,8 @@ impl TypeRefExt for TypeRef {
 
     fn convert_from_c(&self, lib: &Library, arg: &str) -> String {
         render_client_type(self, || {
-            if is_borrowed_handle(self, lib) {
+            let handle = is_handle(self, lib);
+            if handle && self.ref_kind != RefKind::None {
                 return format!(
                     "compile_error!(\"ffier: Rust callbacks cannot receive a borrowed handle `{}` yet\")",
                     self.type_name
@@ -105,7 +109,11 @@ impl TypeRefExt for TypeRef {
             }
             let ty = self.to_rust_type();
             let tok = token(self, lib);
-            format!("unsafe {{ <{ty} as ffier::FromC<{tok}>>::from_c({arg}) }}")
+            if handle {
+                format!("unsafe {{ <{ty} as ffier::ClientHandle<{tok}>>::from_raw({arg}) }}")
+            } else {
+                format!("unsafe {{ <{ty} as ffier::FromC<{tok}>>::from_c({arg}) }}")
+            }
         })
     }
 }
