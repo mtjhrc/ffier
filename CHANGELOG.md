@@ -39,6 +39,8 @@
   a new handle; they used to drop it.
 - The bridge checks that each type the schema names is the type it uses.
 - A `{NULL, 0}` string or byte slice reads as empty.
+- An exported trait method taking `self` by value is rejected with a clear
+  error instead of a bridge that does not compile.
 
 ## 0.3.1
 

@@ -485,6 +485,18 @@ pub(crate) fn parse_method_sig(
         }
     };
 
+    // A trait method (no `Self` type here) is dispatched through a handle the
+    // bridge only borrows, so it cannot hand the implementor over by value.
+    if self_ty.is_none() && receiver == Receiver::Value {
+        return Err(syn::Error::new_spanned(
+            &sig.ident,
+            format!(
+                "ffier: exported trait method `{name}` cannot take `self` by value; \
+                 take `&self` or `&mut self`, or mark it #[ffier(skip)]"
+            ),
+        ));
+    }
+
     // Skip receiver or raw_handle's first param (the handle pointer)
     let skip_n = if receiver != Receiver::None || raw_handle {
         1
