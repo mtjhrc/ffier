@@ -68,6 +68,15 @@ pub(super) fn exportable_struct_impl(input: ItemImpl, export_cfg: &ExportCfg) ->
     for item in &input.items {
         let ImplItem::Fn(method) = item else { continue };
 
+        // A skipped method stays Rust-only: no FFI checks, no export.
+        let method_ffier = match parse_ffier_method_attrs(&method.attrs) {
+            Ok(attrs) => attrs,
+            Err(error) => return error.to_compile_error().into(),
+        };
+        if method_ffier.skip {
+            continue;
+        }
+
         // Check for forbidden FFI types in params and return
         for arg in &method.sig.inputs {
             if let FnArg::Typed(pat_ty) = arg
@@ -100,11 +109,6 @@ pub(super) fn exportable_struct_impl(input: ItemImpl, export_cfg: &ExportCfg) ->
             continue;
         }
 
-        // Parse method-level #[ffier(...)] for foreign_return
-        let method_ffier = match parse_ffier_method_attrs(&method.attrs) {
-            Ok(attrs) => attrs,
-            Err(error) => return error.to_compile_error().into(),
-        };
         if method_ffier.foreign_return.is_some() && method_ffier.foreign_return_c_name.is_none() {
             return syn::Error::new_spanned(
                 &method.sig.ident,
