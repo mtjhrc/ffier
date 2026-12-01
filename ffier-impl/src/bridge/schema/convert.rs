@@ -168,6 +168,7 @@ pub(super) fn convert_error(
                     code: v.code,
                     message: v.message.clone(),
                     data,
+                    unknown: v.unknown,
                 })
             })
             .collect::<syn::Result<_>>()?,

@@ -300,6 +300,21 @@ construct new ones. Mark a tuple field `#[ffier(opaque)]` to hide it, or mark
 the variant opaque to hide all its fields. Other fields remain inspectable.
 Payload errors use native `Display`, including details from opaque fields.
 
+A generated client panics on a code it does not know, such as a variant a
+newer library added, unless the enum marks a catch-all variant:
+
+```rust
+#[error("internal error: {0}")]
+#[ffier(code = 9, opaque, unknown)]
+Internal(Box<str>),
+```
+
+The library returns its real codes as before. The client maps its own code
+and every unknown one to the catch-all, which keeps the code (`code()`) and
+the library's error handle: `Display` shows the library's message, and
+forwarding the error hands the same code and handle back. The catch-all's
+fields must all be opaque, since an unknown code's payload cannot be read.
+
 ## Opaque lifetime variance
 
 Every lifetime on an exported opaque type requires an explicit annotation:

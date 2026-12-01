@@ -27,17 +27,18 @@ fn error_metadata_preserves_shape_and_opaque_field_positions() {
         prefix = "test",
         type_tag = 1,
         variants = [
-            { name = Plain, code = 1, message = "plain", data = fieldless, },
-            { name = Empty, code = 2, message = "empty", data = tuple [], },
+            { name = Plain, code = 1, message = "plain", data = fieldless, unknown = false, },
+            { name = Empty, code = 2, message = "empty", data = tuple [], unknown = false, },
             { name = UnitPayload, code = 3, message = "unit payload",
-              data = tuple [typed(rust_type = (()), bridge_type = (()),)], },
+              data = tuple [typed(rust_type = (()), bridge_type = (()),)], unknown = false, },
             { name = Mixed, code = 4, message = "mixed",
               data = tuple [
                   typed(rust_type = (i32), bridge_type = (i32),),
                   opaque,
                   typed(rust_type = (u64), bridge_type = (u64),),
-              ], },
-            { name = Hidden, code = 5, message = "hidden", data = tuple [opaque, opaque], },
+              ], unknown = false, },
+            { name = Hidden, code = 5, message = "hidden", data = tuple [opaque, opaque],
+              unknown = false, },
         ],
     })
     .unwrap();
@@ -102,6 +103,7 @@ fn error_metadata_preserves_shape_and_opaque_field_positions() {
             code: attrs.code,
             message: attrs.message.unwrap(),
             data: MetaErrorVariantData::Tuple(fields),
+            unknown: attrs.unknown,
         }];
         let converted = convert_error(&meta, &CTypeResolver::new("test", None)).unwrap();
         assert_eq!(

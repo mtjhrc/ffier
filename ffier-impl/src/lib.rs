@@ -85,6 +85,9 @@ pub fn export_bitflags(input: TokenStream) -> TokenStream {
 /// `Variant` or `Variant()` syntax; generated clients preserve that choice.
 /// Generated fieldless `Display` uses this static message, not native `Display`.
 /// Keep both messages consistent to avoid confusing differences across FFI.
+/// Mark at most one variant `#[ffier(unknown)]` to make it the catch-all that
+/// generated clients map unrecognized codes to; its fields must all be opaque.
+/// Without one, the client panics on those codes.
 ///
 /// ```ignore
 /// #[derive(ffier::FfiError)]
