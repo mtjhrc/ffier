@@ -58,6 +58,7 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
     let mut payload_arms = Vec::new();
     let mut payload_bounds = Vec::new();
     let mut from_code_arms = Vec::new();
+    let mut seen_codes = std::collections::HashMap::new();
 
     for variant in &data_enum.variants {
         let var_ident = &variant.ident;
@@ -68,6 +69,16 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
         };
 
         let code = attrs.code;
+        // A code names one variant: the client rebuilds the variant, and reads
+        // its payload, from the code alone.
+        if let Some(previous) = seen_codes.insert(code, var_ident) {
+            return syn::Error::new_spanned(
+                var_ident,
+                format!("FfiError: code {code} is already used by `{previous}`"),
+            )
+            .to_compile_error()
+            .into();
+        }
         match &variant.fields {
             syn::Fields::Unit => from_code_arms.push(quote! { #code => Some(Self::#var_ident) }),
             syn::Fields::Unnamed(fields) if fields.unnamed.is_empty() => {
@@ -76,6 +87,15 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
             _ => {}
         }
         let message = attrs.message.unwrap_or_else(|| var_ident.to_string());
+        // The message becomes a C string, which ends at the first NUL.
+        if message.contains('\0') {
+            return syn::Error::new_spanned(
+                var_ident,
+                "FfiError: a message cannot contain a NUL character",
+            )
+            .to_compile_error()
+            .into();
+        }
         let upper_name = camel_to_upper_snake(&var_ident.to_string());
 
         // Wildcard pattern for variants with fields
