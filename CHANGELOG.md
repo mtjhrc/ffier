@@ -37,6 +37,7 @@
 - The bridge checks that each type the schema names is the type it uses.
 - A callee replacing a `&mut` foreign handle argument aborts instead of
   leaving the caller with a freed handle.
+- A `{NULL, 0}` string or byte slice reads as empty.
 
 ## 0.3.1
 
