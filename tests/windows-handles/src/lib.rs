@@ -152,6 +152,8 @@ ffier::library_definition!(
     Error for PlatformError,
     fn logging::init_log,
     fn logging::new_console,
+    #[cfg(windows)]
+    fn ffier::builtins::path_from_wide,
 );
 
 ffier::generate_bridge!(

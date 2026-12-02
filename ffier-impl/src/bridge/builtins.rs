@@ -1,23 +1,24 @@
-//! Library-level helper for freeing strings.
+//! Library-level helpers for freeing owned strings and paths.
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
-/// Generate `{prefix}_str_free(FfierBytes s)` that reconstitutes and drops a
-/// `Box<str>` previously leaked via `Box::leak` in a `Box<str>` return.
-pub(super) fn generate_str_free(prefix: &str) -> TokenStream2 {
-    let fn_pfx = format!("{prefix}_");
-    let str_free_fn = format_ident!("{fn_pfx}str_free");
+/// Generate `{prefix}_str_free` and `{prefix}_path_free`, which take back an
+/// owned string or path this library returned. Each library frees its own
+/// allocations, so they carry the library prefix.
+pub(super) fn generate_owned_free(prefix: &str) -> TokenStream2 {
+    let str_free_fn = format_ident!("{prefix}_str_free");
+    let path_free_fn = format_ident!("{prefix}_path_free");
 
     quote! {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn #str_free_fn(s: ffier::FfierBytes) {
-            if !s.data.is_null() {
-                unsafe {
-                    let slice = core::slice::from_raw_parts_mut(s.data as *mut u8, s.len);
-                    drop(Box::from_raw(core::str::from_utf8_unchecked_mut(slice)));
-                }
-            }
+            unsafe { ffier::ffier_free_bytes(s) }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn #path_free_fn(p: ffier::FfierBytes) {
+            unsafe { ffier::ffier_free_bytes(p) }
         }
     }
 }

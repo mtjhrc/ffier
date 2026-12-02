@@ -196,6 +196,6 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
     );
     // `Option<ffier::OwnedStr>` has no conversion: reject it by name.
     let source = generate(&fallible(true, CResultConvention::OptionalValueOutParam)).unwrap();
-    assert!(source.contains("ffier: an optional owned string is unsupported"));
+    assert!(source.contains("ffier: an optional owned string or path is unsupported"));
     assert!(!source.contains("Box<str>"));
 }
