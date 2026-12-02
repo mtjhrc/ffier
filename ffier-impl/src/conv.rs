@@ -66,10 +66,7 @@ impl Leaf {
                 target: quote! { #target },
                 mutable: reference.mutability.is_some(),
             }
-        } else if syn::parse2::<syn::Type>(tp.rust_type.clone())
-            .ok()
-            .is_some_and(|ty| is_borrowed_handle(&ty, handle_types))
-        {
+        } else if is_borrowed_handle(&tp.rust_type, handle_types) {
             LeafKind::NativeRef
         } else {
             LeafKind::Token
@@ -270,32 +267,21 @@ pub(crate) fn lower_arg(
 
 /// Whether the parameter's Rust type names a lifetime other than `'static`.
 fn param_names_lifetime(p: &MetaParam) -> bool {
-    let tokens = match &p.kind {
+    let ty = match &p.kind {
         MetaParamKind::Regular(tp)
         | MetaParamKind::ValueSlice(tp)
         | MetaParamKind::FixedArray { pair: tp, .. } => &tp.rust_type,
         _ => return false,
     };
-    fn names_lifetime(tokens: &TokenStream) -> bool {
-        let mut tokens = tokens.clone().into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            match token {
-                proc_macro2::TokenTree::Punct(p) if p.as_char() == '\'' => {
-                    if let Some(proc_macro2::TokenTree::Ident(ident)) = tokens.peek()
-                        && ident != "static"
-                    {
-                        return true;
-                    }
-                }
-                proc_macro2::TokenTree::Group(group) if names_lifetime(&group.stream()) => {
-                    return true;
-                }
-                _ => {}
-            }
+    struct NamesLifetime(bool);
+    impl syn::visit_mut::VisitMut for NamesLifetime {
+        fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+            self.0 |= lifetime.ident != "static";
         }
-        false
     }
-    names_lifetime(tokens)
+    let mut find = NamesLifetime(false);
+    syn::visit_mut::VisitMut::visit_type_mut(&mut find, &mut ty.clone());
+    find.0
 }
 
 fn lower_arg_typed(

@@ -23,7 +23,7 @@ use super::dispatch::ErrorMap;
 pub(super) fn wrap_return(
     call_expr: TokenStream2,
     ret: &MetaReturn,
-    rust_ret: &TokenStream2,
+    rust_ret: &syn::Type,
     handle_types: &HashSet<String>,
     value_types: &HashSet<String>,
     error_map: &ErrorMap,

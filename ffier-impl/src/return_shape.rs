@@ -11,7 +11,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use crate::meta::{
-    MetaReturn, MetaTypePair, is_result_ok_handle, option_inner_tokens, option_value_struct_inner,
+    MetaReturn, MetaTypePair, is_result_ok_handle, option_inner, option_value_struct_inner,
     type_last_name,
 };
 
@@ -78,7 +78,7 @@ impl ResultConv {
 /// its metadata already carries `Void` or an `ok`-less `Result`.
 pub(crate) fn classify_return<'a>(
     ret: &'a MetaReturn,
-    rust_ret: &TokenStream,
+    rust_ret: &syn::Type,
     handle_types: &HashSet<String>,
     value_types: &HashSet<String>,
 ) -> ReturnShape<'a> {
@@ -86,7 +86,8 @@ pub(crate) fn classify_return<'a>(
     // definition-site-resolved bridge type.
     let optional_value_inner = |tp: &MetaTypePair| {
         option_value_struct_inner(&tp.rust_type, value_types)
-            .and_then(|_| option_inner_tokens(&tp.bridge_type))
+            .and_then(|_| option_inner(&tp.bridge_type))
+            .map(|inner| quote! { #inner })
     };
     match ret {
         MetaReturn::Void => ReturnShape::Void,
@@ -137,10 +138,10 @@ pub(crate) fn reject_borrowed_handle_return(
         MetaReturn::Value(tp) | MetaReturn::Result { ok: Some(tp), .. } => tp,
         _ => return None,
     };
-    let ty = syn::parse2::<syn::Type>(tp.rust_type.clone()).ok()?;
+    let ty = &tp.rust_type;
     if !matches!(ty, syn::Type::Reference(_))
-        || !(tp.foreign_crate.is_some() || is_borrowed_handle(&ty, handle_types))
-        || is_std_reference(&ty)
+        || !(tp.foreign_crate.is_some() || is_borrowed_handle(ty, handle_types))
+        || is_std_reference(ty)
     {
         return None;
     }
@@ -149,7 +150,7 @@ pub(crate) fn reject_borrowed_handle_return(
         None => method.name.to_string(),
     };
     let shown = quote!(#ty).to_string().replace("& ", "&");
-    let hint = returns_self_hint(owner, method, &ty);
+    let hint = returns_self_hint(owner, method, ty);
     let msg = format!(
         "ffier: `{name}` returns the borrowed handle `{shown}`, which is not supported; \
          return an owned handle or a value instead{hint}"
@@ -184,8 +185,7 @@ pub(crate) fn assert_no_borrowed_handle_return(
         Some(owner) => format!("{owner}::{}", method.name),
         None => method.name.to_string(),
     };
-    let hint = syn::parse2::<syn::Type>(tp.rust_type.clone())
-        .map_or("", |ty| returns_self_hint(owner, method, &ty));
+    let hint = returns_self_hint(owner, method, &tp.rust_type);
     let msg = format!(
         "ffier: `{name}` returns a borrowed handle, which is not supported; \
          return an owned handle or a value instead{hint}"
