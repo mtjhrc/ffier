@@ -10,7 +10,7 @@ ffier-dynlookup = ["dep:libloading"]
 
 [dependencies]
 libloading = { version = "0.8", optional = true }
-ffier = { package = "ffier-rt", path = "../../ffier-rt" }
+ffier-rt = { path = "../../ffier-rt" }
 
 [build-dependencies]
 ffier-gen-rust-client = { path = "../../ffier-gen-rust-client" }

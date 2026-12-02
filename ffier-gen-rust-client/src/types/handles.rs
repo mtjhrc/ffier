@@ -89,7 +89,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ::ffier::FfiHandle<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier_rt::FfiHandle<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
@@ -104,7 +104,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ::ffier::ClientHandle<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier_rt::ClientHandle<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
@@ -154,7 +154,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ::ffier::FfiType<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier_rt::FfiType<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(out, "    type CRepr = *mut core::ffi::c_void;").unwrap();
@@ -163,24 +163,24 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ::ffier::IntoC<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier_rt::IntoC<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
         out,
-        "    fn into_c(self) -> *mut core::ffi::c_void {{ ::ffier::ClientHandle::<{TOKEN}>::into_raw(self) }}"
+        "    fn into_c(self) -> *mut core::ffi::c_void {{ ::ffier_rt::ClientHandle::<{TOKEN}>::into_raw(self) }}"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ::ffier::FromC<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier_rt::FromC<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
         out,
-        "    unsafe fn from_c(repr: *mut core::ffi::c_void) -> Self {{ unsafe {{ <Self as ::ffier::ClientHandle<{TOKEN}>>::from_raw(repr) }} }}"
+        "    unsafe fn from_c(repr: *mut core::ffi::c_void) -> Self {{ unsafe {{ <Self as ::ffier_rt::ClientHandle<{TOKEN}>>::from_raw(repr) }} }}"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();
