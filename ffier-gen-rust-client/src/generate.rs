@@ -17,7 +17,10 @@ use crate::types::{emit_bitflags_type, emit_enum_type, emit_exported_type, emit_
 /// The consuming crate selects the implementation with its `ffier-dynlookup` or
 /// `ffier-strong` feature, one of which is required. `ffier-strong` takes
 /// precedence when both are enabled.
-pub fn generate(lib: &Library) -> String {
+///
+/// Returns an error for an incompatible schema version.
+pub fn generate(lib: &Library) -> Result<String, String> {
+    lib.validate_version()?;
     let mut out = String::new();
     out.push_str("#[cfg(not(any(feature = \"ffier-dynlookup\", feature = \"ffier-strong\")))]\ncompile_error!(\"generated ffier clients require the `ffier-dynlookup` or `ffier-strong` feature\");\n\n");
     let handle_allocator = lib
@@ -286,7 +289,7 @@ pub fn generate(lib: &Library) -> String {
         emit_symbol_api(&mut out, &symbols, &always_loaded);
     }
 
-    rustfmt(&out)
+    Ok(rustfmt(&out))
 }
 
 /// The client's owner for a string the library allocated: it frees it through

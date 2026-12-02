@@ -9,6 +9,7 @@ use super::implementation::forwarder_cfg;
 fn default_dispatch_preserves_trait_names_ending_in_vtable() {
     let mut library = Library::from_json(
         r#"{
+                "metadata":{"version":"0.4.0"},
                 "prefix":"test", "type_registry":{}, "exported_types":[],
                 "errors":[], "trait_impls":[],
                 "traits":[{

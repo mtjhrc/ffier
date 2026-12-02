@@ -12,16 +12,27 @@
 mod cfg;
 pub use cfg::Cfg;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
 // Top-level library
 // ---------------------------------------------------------------------------
 
+/// Version emitted by the bridge and required by binding generators.
+pub const SCHEMA_VERSION: &str = "0.4.0";
+
+/// Metadata about the schema document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metadata {
+    pub version: String,
+}
+
 /// Complete description of an ffier library.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Library {
+    pub metadata: Metadata,
     /// FFI prefix (e.g. "ft" → functions are `ft_widget_new`, C types are `FtWidget`).
     pub prefix: String,
     /// Override prefix for primitive types (Str, Bytes, Result, VtableHandle).
@@ -1026,6 +1037,18 @@ fn is_ref_none(v: &RefKind) -> bool {
 }
 
 impl Library {
+    /// Require the schema version supported by the generators.
+    pub fn validate_version(&self) -> Result<(), String> {
+        if self.metadata.version == SCHEMA_VERSION {
+            Ok(())
+        } else {
+            Err(format!(
+                "unsupported ffier schema version {:?} (expected {SCHEMA_VERSION})",
+                self.metadata.version,
+            ))
+        }
+    }
+
     /// The effective prefix for primitive types (Str, Bytes, Result, etc.).
     /// Falls back to the library prefix if not explicitly set.
     pub fn primitives_prefix(&self) -> &str {
@@ -1038,6 +1061,7 @@ impl Library {
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let lib: Self = serde_json::from_str(json)?;
+        lib.validate_version().map_err(serde_json::Error::custom)?;
         for (name, entry) in &lib.type_registry {
             for (index, lifetime) in entry.lifetime_params.iter().enumerate() {
                 if entry.lifetime_params[..index]
@@ -1376,6 +1400,7 @@ mod lifetime_tests {
 
     fn library_with_lifetimes(params: Value) -> Result<Library, serde_json::Error> {
         Library::from_json(&json!({
+            "metadata": {"version": SCHEMA_VERSION},
             "prefix": "test", "exported_types": [], "errors": [], "traits": [], "trait_impls": [],
             "type_registry": {"Opaque": {
                 "kind": {"handle": {"c_name": "Opaque"}}, "type_tag": 1, "lifetime_params": params
@@ -1420,6 +1445,7 @@ mod lifetime_tests {
     fn mutable_byte_references_select_the_writable_c_type() {
         let library = Library::from_json(
             &json!({
+                "metadata": {"version": SCHEMA_VERSION},
                 "prefix": "test", "exported_types": [], "errors": [], "traits": [], "trait_impls": [],
                 "type_registry": {
                     "[u8]": {"kind": {"bytes": {"c_name": "TestBytes"}}, "bless": "bytes"},
