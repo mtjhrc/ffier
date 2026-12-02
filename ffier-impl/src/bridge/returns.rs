@@ -6,7 +6,6 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
 use crate::c_abi::token_for;
-use crate::conv::lower_value;
 use crate::meta::MetaReturn;
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
@@ -33,9 +32,14 @@ pub(super) fn wrap_return(
 ) -> TokenStream2 {
     let mut call_expr = call_expr;
     let local_token = crate::ffi_traits::token_of(lib_crate);
-    // Convert a returned value; it outlives the call.
+    // Convert a returned value; it outlives the call. Its type is spelled as
+    // the bridge type, whose lifetimes are `'static`: a value borrowing a
+    // local of this bridge function (the slot a foreign handle borrow lives
+    // in) then fails to compile instead of dangling once the call returns.
     let lower_ok = |tp: &crate::meta::MetaTypePair, value: TokenStream2| {
-        lower_value(&token_for(tp, &local_token), &value)
+        let tok = token_for(tp, &local_token);
+        let ty = &tp.bridge_type;
+        quote! { <#ty as ffier::IntoC<#tok>>::into_c(#value) }
     };
     let (ok, err_ident, conv) = match classify_return(ret, rust_ret, handle_types, value_types) {
         // The native function must not return; abort before control comes

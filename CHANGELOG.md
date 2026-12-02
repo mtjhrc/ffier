@@ -56,6 +56,8 @@
   error instead of a bridge that does not compile.
 - A generated client resolves a symbol and boxes its callbacks before it
   releases owned arguments.
+- A function returning a value that keeps a foreign handle argument's borrow
+  is rejected; the borrow pointed into the bridge's stack.
 
 ## 0.3.1
 
