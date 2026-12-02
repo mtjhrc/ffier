@@ -125,7 +125,7 @@ pub(super) fn emit_callback_handle_methods(
 ) {
     writeln!(out, "    #[doc(hidden)]").unwrap();
     if let Some((type_tag, trait_name, vtable_name)) = vtable {
-        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized {{").unwrap();
+        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> where Self: Sized {{").unwrap();
         writeln!(
             out,
             "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{"
@@ -136,11 +136,11 @@ pub(super) fn emit_callback_handle_methods(
         // Resolve the constructor before the box is released, so a missing
         // symbol panics while `self` is still owned and dropped normally.
         writeln!(out, "        ffi::{prefix}_vtable_handle_new__resolve();").unwrap();
-        writeln!(out, "        let value = ::ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: Box::into_raw(Box::new(self)) as *const core::ffi::c_void }};").unwrap();
-        writeln!(out, "        unsafe {{ ::ffier::CallbackHandle::from_raw(ffi::{prefix}_vtable_handle_new({type_tag}, value.vtable_ptr, value.user_data), destroy) }}").unwrap();
+        writeln!(out, "        let value = ::ffier_rt::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: Box::into_raw(Box::new(self)) as *const core::ffi::c_void }};").unwrap();
+        writeln!(out, "        unsafe {{ ::ffier_rt::CallbackHandle::from_raw(ffi::{prefix}_vtable_handle_new({type_tag}, value.vtable_ptr, value.user_data), destroy) }}").unwrap();
         writeln!(out, "    }}").unwrap();
     } else {
-        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized;").unwrap();
+        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> where Self: Sized;").unwrap();
     }
     for (method, reference) in [
         ("__borrow_callback_handle", "&self"),
@@ -160,21 +160,21 @@ pub(super) fn emit_callback_handle_methods(
             };
             writeln!(
                 out,
-                "    fn {method}({reference}) -> ::ffier::CallbackHandle<{borrowed}> where Self: Sized {{"
+                "    fn {method}({reference}) -> ::ffier_rt::CallbackHandle<{borrowed}> where Self: Sized {{"
             )
             .unwrap();
-            writeln!(out, "        let value = ::ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: {pointer} as *const core::ffi::c_void }};").unwrap();
+            writeln!(out, "        let value = ::ffier_rt::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: {pointer} as *const core::ffi::c_void }};").unwrap();
             // The borrowed shell belongs to this client, so allocate and free
             // it here. Its metadata forbids consuming it inside the library.
             // Never run the callback drop: user_data only borrows Self.
-            writeln!(out, "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{ unsafe {{ drop(Box::from_raw(raw as *mut ::ffier::FfierHandle<::ffier::VtableHandle>)) }} }}").unwrap();
-            writeln!(out, "        let shell = Box::new(::ffier::FfierHandle {{ type_tag: {type_tag}, metadata: 0, value }});").unwrap();
-            writeln!(out, "        unsafe {{ ::ffier::CallbackHandle::from_raw(Box::into_raw(shell) as *mut core::ffi::c_void, destroy) }}").unwrap();
+            writeln!(out, "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{ unsafe {{ drop(Box::from_raw(raw as *mut ::ffier_rt::FfierHandle<::ffier_rt::VtableHandle>)) }} }}").unwrap();
+            writeln!(out, "        let shell = Box::new(::ffier_rt::FfierHandle {{ type_tag: {type_tag}, metadata: 0, value }});").unwrap();
+            writeln!(out, "        unsafe {{ ::ffier_rt::CallbackHandle::from_raw(Box::into_raw(shell) as *mut core::ffi::c_void, destroy) }}").unwrap();
             writeln!(out, "    }}").unwrap();
         } else {
             writeln!(
                 out,
-                "    fn {method}({reference}) -> ::ffier::CallbackHandle<{borrowed}> where Self: Sized;"
+                "    fn {method}({reference}) -> ::ffier_rt::CallbackHandle<{borrowed}> where Self: Sized;"
             )
             .unwrap();
         }
@@ -200,14 +200,14 @@ pub(super) fn emit_default_dispatch_body(
     .unwrap();
     writeln!(
         out,
-        "        let __metadata: u32 = ::ffier::default_dispatch_metadata({});",
+        "        let __metadata: u32 = ::ffier_rt::default_dispatch_metadata({});",
         index
     )
     .unwrap();
-    writeln!(out, "        let mut __temp = ::ffier::FfierHandle {{").unwrap();
+    writeln!(out, "        let mut __temp = ::ffier_rt::FfierHandle {{").unwrap();
     writeln!(out, "            type_tag: {type_tag}u32,").unwrap();
     writeln!(out, "            metadata: __metadata,").unwrap();
-    writeln!(out, "            value: ::ffier::VtableHandle {{").unwrap();
+    writeln!(out, "            value: ::ffier_rt::VtableHandle {{").unwrap();
     writeln!(
         out,
         "                vtable_ptr: __vtable as *const ffi::{vtable_name} as *const core::ffi::c_void,"
@@ -226,7 +226,7 @@ pub(super) fn emit_default_dispatch_body(
         dispatch_fn,
         None,
         Some(
-            "&mut __temp as *mut ::ffier::FfierHandle<::ffier::VtableHandle> as *mut core::ffi::c_void",
+            "&mut __temp as *mut ::ffier_rt::FfierHandle<::ffier_rt::VtableHandle> as *mut core::ffi::c_void",
         ),
         &m.params,
         &m.ret,

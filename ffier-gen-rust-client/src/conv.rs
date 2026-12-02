@@ -83,7 +83,7 @@ pub(crate) fn lower_arg(p: &Param, lib: &Library) -> Converted {
                 // `FfiTransparent` is what permits it.
                 let tok = ffi_traits::token(element, lib);
                 let elem = element.client_rust_type();
-                let ptr = format!("::ffier::ffier_slice_c::<{tok}, {elem}>({name}).as_ptr()");
+                let ptr = format!("::ffier_rt::ffier_slice_c::<{tok}, {elem}>({name}).as_ptr()");
                 // The extern spells the element's lifetime `'static`; the slice
                 // is only borrowed for the call.
                 let ptr = if needs_lifetime_erase(element, lib) {
@@ -145,17 +145,17 @@ pub(crate) fn lower_arg(p: &Param, lib: &Library) -> Converted {
                     let binding = format!("__ffi_{name}");
                     Converted {
                         pre: vec![format!(
-                            "let {binding} = ::ffier::ffier_array_into_c::<{tok}, {elem}, {len}>({name});"
+                            "let {binding} = ::ffier_rt::ffier_array_into_c::<{tok}, {elem}, {len}>({name});"
                         )],
                         exprs: vec![erase(format!("{binding}.as_ptr()"), false)],
                     }
                 }
                 RefKind::Shared => Converted::expr(erase(
-                    format!("::ffier::ffier_array_ptr::<{tok}, {elem}, {len}>({name})"),
+                    format!("::ffier_rt::ffier_array_ptr::<{tok}, {elem}, {len}>({name})"),
                     false,
                 )),
                 RefKind::Mut => Converted::expr(erase(
-                    format!("::ffier::ffier_array_ptr_mut::<{tok}, {elem}, {len}>({name})"),
+                    format!("::ffier_rt::ffier_array_ptr_mut::<{tok}, {elem}, {len}>({name})"),
                     true,
                 )),
             }
@@ -183,7 +183,7 @@ pub(crate) fn lift_param(p: &Param, lib: &Library) -> Converted {
                 RefKind::Mut => "ffier_array_ref_mut",
             };
             Converted::expr(format!(
-                "unsafe {{ ::ffier::{helper}::<{tok}, {elem}, {len}>({name}) }}"
+                "unsafe {{ ::ffier_rt::{helper}::<{tok}, {elem}, {len}>({name}) }}"
             ))
         }
         ParamType::Slice { element, c_params } => {
@@ -203,7 +203,7 @@ pub(crate) fn lift_param(p: &Param, lib: &Library) -> Converted {
                     pre: vec![
                         format!("let {binding}_c = {slice};"),
                         format!(
-                            "let {binding}: &[{elem_ty}] = unsafe {{ ::ffier::ffier_slice_rust::<{tok}, {elem_ty}>({binding}_c) }};"
+                            "let {binding}: &[{elem_ty}] = unsafe {{ ::ffier_rt::ffier_slice_rust::<{tok}, {elem_ty}>({binding}_c) }};"
                         ),
                     ],
                     exprs: vec![binding],
