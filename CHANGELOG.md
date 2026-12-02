@@ -43,6 +43,7 @@
   or owned.
 - Accept lifetime parameters on value structs.
 - The C header marks consumed handles and moved fds.
+- The C header declares its API `extern "C"` for C++ callers.
 
 ### Changed
 

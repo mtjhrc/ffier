@@ -247,6 +247,16 @@ fn windows_handles_are_declared_handle_with_windows_h() {
 }
 
 #[test]
+fn cpp_callers_see_the_declarations_with_c_linkage() {
+    let header = header(schema());
+    let open = header
+        .find("#ifdef __cplusplus\nextern \"C\" {\n#endif\n")
+        .unwrap();
+    assert!(header[..open].contains("#include <stdint.h>"));
+    assert!(header.ends_with("#ifdef __cplusplus\n}\n#endif\n\n#endif /* TEST_H */\n"));
+}
+
+#[test]
 fn invalid_or_colliding_guard_names_return_errors() {
     for (predicates, expected) in [
         (
