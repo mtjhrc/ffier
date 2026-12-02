@@ -9,7 +9,7 @@ use ffier_schema::{Cfg, Library, Method, TraitImpl};
 
 use crate::calls::emit_call_body;
 use crate::cfg::{self, emit_cfg_attr};
-use crate::ffi::{ExternFn, SymbolInfo, emit_extern_fns, extern_fn_from_dispatch};
+use crate::ffi::{ExternFn, RawBindings, emit_extern_fns, extern_fn_from_dispatch};
 use crate::signature::build_trait_method_sig;
 use crate::thread_safety::trait_thread_safety;
 
@@ -79,7 +79,7 @@ pub(crate) fn emit_trait_impl(
     lib: &Library,
     defined_traits: &mut HashSet<String>,
     trait_defaults: &HashMap<String, Vec<&Method>>,
-    symbols: &mut Vec<SymbolInfo>,
+    raw: &mut RawBindings,
 ) {
     // Emit trait definition if not yet defined (trait-impl-only traits)
     if !defined_traits.contains(&ti.trait_name) {
@@ -93,7 +93,7 @@ pub(crate) fn emit_trait_impl(
         .iter()
         .map(|m| extern_fn_from_dispatch(&m.ffi_name, m, lib))
         .collect();
-    emit_extern_fns(out, &fns, ti.cfg.as_ref(), symbols);
+    emit_extern_fns(raw, &fns, ti.cfg.as_ref());
 
     // Build impl header with lifetimes
     let impl_generics = if !ti.lifetimes.is_empty() {
@@ -176,7 +176,7 @@ pub(crate) fn emit_trait_impl(
 
     writeln!(
         out,
-        "    fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> where Self: Sized {{"
+        "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized {{"
     )
     .unwrap();
     writeln!(
@@ -186,7 +186,7 @@ pub(crate) fn emit_trait_impl(
     .unwrap();
     writeln!(
         out,
-        "            unsafe {{ drop(<{}{} as ffier::ClientHandle<{TOKEN}>>::from_raw(raw)) }};",
+        "            unsafe {{ drop(<{}{} as ::ffier::ClientHandle<{TOKEN}>>::from_raw(raw)) }};",
         ti.struct_name,
         if ti.struct_lifetime_args.is_empty() {
             String::new()
@@ -199,29 +199,29 @@ pub(crate) fn emit_trait_impl(
     writeln!(out, "        let this = std::mem::ManuallyDrop::new(self);").unwrap();
     writeln!(
         out,
-        "        unsafe {{ ffier::CallbackHandle::from_raw(this.0, destroy) }}"
+        "        unsafe {{ ::ffier::CallbackHandle::from_raw(this.0, destroy) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(
         out,
-        "    fn __borrow_callback_handle(&self) -> ffier::CallbackHandle<&Self> {{"
+        "    fn __borrow_callback_handle(&self) -> ::ffier::CallbackHandle<&Self> {{"
     )
     .unwrap();
     writeln!(
         out,
-        "        unsafe {{ ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
+        "        unsafe {{ ::ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(
         out,
-        "    fn __borrow_callback_handle_mut(&mut self) -> ffier::CallbackHandle<&mut Self> {{"
+        "    fn __borrow_callback_handle_mut(&mut self) -> ::ffier::CallbackHandle<&mut Self> {{"
     )
     .unwrap();
     writeln!(
         out,
-        "        unsafe {{ ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
+        "        unsafe {{ ::ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
