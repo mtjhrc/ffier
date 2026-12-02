@@ -148,3 +148,28 @@ fn fieldless_and_opaque_variants_do_not_keep_unrelated_types() {
         assert!(library.type_registry.contains_key("PayloadError"));
     }
 }
+
+/// Every library exports `{prefix}_vtable_handle_new`, `{prefix}_str_free` and
+/// the result utilities, so their types survive pruning even when no
+/// declaration names them.
+#[test]
+fn pruning_keeps_the_types_every_library_exports() {
+    let blessed = |bless: &str| json!({"kind": {"primitive": {"c_type": "int"}}, "bless": bless});
+    let mut library: Library = serde_json::from_value(json!({
+        "metadata": {"version": SCHEMA_VERSION},
+        "prefix": "ft",
+        "type_registry": {
+            "Object": blessed("object"),
+            "VtableHandle": blessed("vtable_handle"),
+            "str": blessed("str"),
+            "Result": blessed("result"),
+            "Error": blessed("error_trait"),
+            "Unrelated": {"kind": {"primitive": {"c_type": "int"}}}
+        },
+        "exported_types": [], "errors": [], "traits": [], "trait_impls": []
+    }))
+    .unwrap();
+    library.prune_unreferenced_types();
+    let kept: Vec<_> = library.type_registry.keys().map(String::as_str).collect();
+    assert_eq!(kept, ["Object", "Result", "VtableHandle", "str"]);
+}

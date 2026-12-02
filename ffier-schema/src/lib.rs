@@ -1303,47 +1303,25 @@ impl Library {
             collect_from_methods(&ti.methods, &mut refs);
         }
 
-        // Collect all methods for implicit framework type detection.
-        let all_methods = || {
-            self.exported_types
-                .iter()
-                .flat_map(|t| t.methods.iter())
-                .chain(self.traits.iter().flat_map(|t| t.methods.iter()))
-                .chain(self.trait_impls.iter().flat_map(|t| t.methods.iter()))
-        };
-
-        let has_result = all_methods().any(|m| m.ret.is_fallible())
+        let has_result = self
+            .exported_types
+            .iter()
+            .flat_map(|t| &t.methods)
+            .chain(self.traits.iter().flat_map(|t| &t.methods))
+            .chain(self.trait_impls.iter().flat_map(|t| &t.methods))
+            .any(|m| m.ret.is_fallible())
             || self.free_functions.iter().any(|f| f.ret.is_fallible());
 
-        let has_impl_trait = all_methods().any(|m| {
-            m.params
-                .iter()
-                .any(|p| matches!(p.param_type, ParamType::ImplTrait { .. }))
-        }) || self.free_functions.iter().any(|f| {
-            f.params
-                .iter()
-                .any(|p| matches!(p.param_type, ParamType::ImplTrait { .. }))
-        });
-
-        // If any Result-returning method exists, the error trait and result
-        // framework type are implicitly referenced.
-        if has_result {
-            for (name, entry) in &self.type_registry {
-                if matches!(
-                    entry.bless,
-                    Some(Blessing::Result) | Some(Blessing::ErrorTrait)
-                ) {
-                    refs.insert(name.as_str());
-                }
-            }
-        }
-
-        // If any impl Trait param exists, the vtable handle is implicitly referenced.
-        if has_impl_trait {
-            for (name, entry) in &self.type_registry {
-                if entry.bless == Some(Blessing::VtableHandle) {
-                    refs.insert(name.as_str());
-                }
+        // Every library exports `{prefix}_vtable_handle_new`, `{prefix}_str_free`
+        // and the result utilities, which name these types; a fallible function
+        // also reports through the error trait.
+        for (name, entry) in &self.type_registry {
+            let always = matches!(
+                entry.bless,
+                Some(Blessing::Object | Blessing::VtableHandle | Blessing::Str | Blessing::Result)
+            );
+            if always || (has_result && entry.bless == Some(Blessing::ErrorTrait)) {
+                refs.insert(name.as_str());
             }
         }
 
@@ -1374,9 +1352,8 @@ impl Library {
             .into_iter()
             .map(|s| s.to_string())
             .collect();
-        self.type_registry.retain(|name, entry| {
-            refs.contains(name.as_str()) || entry.bless == Some(Blessing::Object)
-        });
+        self.type_registry
+            .retain(|name, _| refs.contains(name.as_str()));
     }
 
     /// Find the unique type with the given blessing.
