@@ -53,10 +53,11 @@ pub trait Error {
     #[ffier(index = 1)]
     fn message(&self, writer: &mut impl PushStr);
 
-    /// The packed result constant for the error behind `handle`.
+    /// The result constant of this error: its type tag and code packed into
+    /// one value.
     ///
     /// # Safety
-    /// `handle` must point to a live handle holding a `Self`.
+    /// `handle` must be a live handle of this error type.
     #[ffier(index = 2, raw_handle)]
     unsafe fn result(handle: *const FfierHandle<Self>) -> u64
     where
