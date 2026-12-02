@@ -87,16 +87,23 @@ impl CTypeResolver {
                 Ok(tr)
             }
 
-            // Box<str> → owned str.
-            syn::Type::Path(tp) if crate::types::is_box_str(tp) => Ok(ffier_schema::TypeRef {
-                type_name: "str".to_string(),
-                ref_kind: ffier_schema::RefKind::None,
-                ref_lifetime: None,
-                type_args: vec![],
-                optional: false,
-                owned: true,
-                array_len: None,
-            }),
+            // Box<T> → owned T. Only a string or a path has an owned C form:
+            // bytes in an allocation the library takes back.
+            syn::Type::Path(tp) if let Some(inner) = crate::types::box_inner(tp) => {
+                let mut tr = self.type_ref_from_syn(inner)?;
+                let plain = tr.ref_kind == ffier_schema::RefKind::None
+                    && !tr.optional
+                    && !tr.owned
+                    && tr.array_len.is_none();
+                if !plain || !matches!(tr.type_name.as_str(), "str" | ffier_schema::PATH_TYPE) {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "ffier: `Box<T>` is only supported for `Box<str>` and `Box<Path>`",
+                    ));
+                }
+                tr.owned = true;
+                Ok(tr)
+            }
 
             // &T or &mut T — extract reference kind, lifetime, then recurse.
             syn::Type::Reference(ref_ty) => {
