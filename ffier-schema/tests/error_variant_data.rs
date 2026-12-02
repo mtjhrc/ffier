@@ -1,4 +1,4 @@
-use ffier_schema::{ErrorField, ErrorVariantData, Library, RefKind, TypeRef};
+use ffier_schema::{ErrorField, ErrorVariantData, Library, RefKind, SCHEMA_VERSION, TypeRef};
 use serde_json::json;
 
 fn typed_field(name: &str) -> ErrorField {
@@ -73,6 +73,7 @@ fn wholly_opaque_payload_is_not_fieldless() {
 
 fn error_library(data: ErrorVariantData) -> Library {
     serde_json::from_value(json!({
+        "metadata": {"version": SCHEMA_VERSION},
         "prefix": "test",
         "type_registry": {
             "PayloadError": {"kind": {"error": {"c_name": "TestPayloadError"}}, "type_tag": 1},
