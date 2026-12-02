@@ -215,6 +215,38 @@ fn parameterless_functions_declare_a_void_prototype() {
 }
 
 #[test]
+fn windows_handles_are_declared_handle_with_windows_h() {
+    let mut schema_with_handles = schema();
+    let registry = &mut schema_with_handles["type_registry"];
+    registry["RawHandle"] =
+        json!({"kind": {"primitive": {"c_type": "HANDLE"}}, "bless": "raw_handle"});
+    for (alias, bless) in [
+        ("BorrowedHandle", "borrowed_handle"),
+        ("OwnedHandle", "owned_handle"),
+    ] {
+        registry[alias] = json!({"kind": {"alias": {"alias_of": "RawHandle"}}, "bless": bless});
+    }
+    // The API names only `OwnedHandle`.
+    schema_with_handles["free_functions"] = json!([{
+        "name": "close", "ffi_name": "ft_close", "cfg": Cfg::Windows,
+        "params": [{"name": "handle", "param_kind": "regular", "type": "OwnedHandle"}],
+        "ret": {"return_kind": "void"}
+    }]);
+    // Pruning the schema keeps `RawHandle`, which `OwnedHandle` aliases, so
+    // the header still knows to include `<windows.h>`.
+    let library: Library = serde_json::from_value(schema_with_handles.clone()).unwrap();
+    let referenced = library.referenced_types();
+    assert!(referenced.contains("RawHandle") && !referenced.contains("BorrowedHandle"));
+
+    let with_handles = header(schema_with_handles);
+    assert!(with_handles.contains("#else\n#include <windows.h>\n"));
+    assert!(with_handles.contains(
+        "#if defined(_WIN32)\nvoid ft_close(HANDLE handle /* ownership moves to the callee, also on failure */);"
+    ));
+    assert!(!header(schema()).contains("windows.h"));
+}
+
+#[test]
 fn invalid_or_colliding_guard_names_return_errors() {
     for (predicates, expected) in [
         (
