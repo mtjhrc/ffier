@@ -6,10 +6,10 @@ use proc_macro2::TokenStream as TokenStream2;
 
 use super::types::CTypeResolver;
 use crate::meta::{
-    ArrayAccess, MetaBitflags, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData,
-    MetaExportable, MetaFreeFunction, MetaImplementable, MetaMethod, MetaMethodContext,
-    MetaParamKind, MetaReceiver, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
-    camel_to_snake, camel_to_upper_snake, option_inner,
+    ArrayAccess, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData, MetaExportable,
+    MetaFreeFunction, MetaImplementable, MetaMethod, MetaMethodContext, MetaParamKind,
+    MetaReceiver, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct, camel_to_snake,
+    camel_to_upper_snake, option_inner,
 };
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
@@ -43,28 +43,6 @@ pub(super) fn convert_value_struct(
 
 pub(super) fn convert_enum(meta: &MetaEnum, r: &CTypeResolver) -> ffier_schema::EnumType {
     let name = meta.name.to_string();
-    let stripped = name.as_str();
-    let name_upper = camel_to_upper_snake(stripped);
-    ffier_schema::EnumType {
-        name: name.clone(),
-        variants: meta
-            .variants
-            .iter()
-            .map(|v| {
-                let variant_upper = camel_to_upper_snake(&v.name.to_string());
-                ffier_schema::EnumVariant {
-                    name: v.name.to_string(),
-                    c_name: format!("{}{}_{}", r.upper_pfx, name_upper, variant_upper),
-                    value: v.value,
-                }
-            })
-            .collect(),
-        cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
-    }
-}
-
-pub(super) fn convert_bitflags(meta: &MetaBitflags, r: &CTypeResolver) -> ffier_schema::EnumType {
-    let name = meta.name.to_string();
     let name_upper = camel_to_upper_snake(&name);
     ffier_schema::EnumType {
         name: name.clone(),
@@ -72,13 +50,17 @@ pub(super) fn convert_bitflags(meta: &MetaBitflags, r: &CTypeResolver) -> ffier_
             .variants
             .iter()
             .map(|v| {
-                // Bitflags constant names are already UPPER_SNAKE_CASE
-                // (e.g. READ, WRITE), so use them verbatim — don't run
-                // camel_to_upper_snake which would split "READ" into "R_E_A_D".
-                let variant_name = v.name.to_string();
+                // Bitflags constants are already UPPER_SNAKE_CASE (READ),
+                // which camel_to_upper_snake would split into R_E_A_D.
+                let variant = v.name.to_string();
+                let variant_upper = if meta.bitflags {
+                    variant.clone()
+                } else {
+                    camel_to_upper_snake(&variant)
+                };
                 ffier_schema::EnumVariant {
-                    name: variant_name.clone(),
-                    c_name: format!("{}{}_{}", r.upper_pfx, name_upper, variant_name),
+                    name: variant,
+                    c_name: format!("{}{}_{}", r.upper_pfx, name_upper, variant_upper),
                     value: v.value,
                 }
             })
