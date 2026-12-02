@@ -20,7 +20,7 @@ mod thread_tests {
 
 // Manual extern for the hand-written debug bridge function.
 unsafe extern "C" {
-    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ffier::FfierBytes;
+    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ::ffier::FfierBytes;
 }
 
 #[cfg(test)]
@@ -29,7 +29,7 @@ fn init() {
     {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| unsafe {
-            ffi::set_library_handle(Some(load_test_dll("ffier_test_lib"))).unwrap();
+            ffier::set_library_handle(Some(load_test_dll("ffier_test_lib"))).unwrap();
         });
     }
     ffier_test_foreign_lib_via_cdylib::init_for_tests();
@@ -142,7 +142,7 @@ mod unloaded_fieldless_errors {
     fn fieldless_values_need_no_symbols_and_display_only_needs_result_message() {
         #[cfg(all(windows, not(feature = "ffier-strong")))]
         unsafe {
-            api::ffi::set_library_handle(Some(crate::load_test_dll("ffier_test_lib"))).unwrap();
+            api::ffier::set_library_handle(Some(crate::load_test_dll("ffier_test_lib"))).unwrap();
         }
         let custom = api::TestError::CustomMessage;
         let invalid = api::TestError::InvalidInput();
@@ -151,8 +151,8 @@ mod unloaded_fieldless_errors {
         drop(custom);
         drop(invalid);
 
-        use api::ffi::Symbol;
-        api::ffi::require(&[Symbol::FtResultMessage, Symbol::FtTestErrorDropCount]).unwrap();
+        use api::ffier::Symbol;
+        api::ffier::require(&[Symbol::FtResultMessage, Symbol::FtTestErrorDropCount]).unwrap();
         let before = api::test_error_drop_count();
         assert_eq!(
             api::TestError::CustomMessage.to_string(),
@@ -168,17 +168,11 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(feature = "ffier-strong")]
     fn generated_empty_trait_vtable_has_no_method_slots() {
         init();
         use std::cell::Cell;
         use std::mem::size_of;
         use std::rc::Rc;
-
-        unsafe extern "C" {
-            fn ft_empty_trait_destroy(handle: *mut core::ffi::c_void);
-            fn ft_retired_trait_destroy(handle: *mut core::ffi::c_void);
-        }
 
         struct Marker(Rc<Cell<usize>>);
         impl EmptyTrait for Marker {}
@@ -190,24 +184,27 @@ mod tests {
         }
 
         let slot_size = size_of::<Option<unsafe extern "C" fn()>>();
-        let header_size = size_of::<ffier::VtableHeader>();
+        let header_size = size_of::<::ffier::VtableHeader>();
         let empty = __ffier_vtable_EmptyTrait::<Marker>();
         assert_eq!(empty._num_slots, 0);
-        assert_eq!(size_of::<EmptyTraitVtable>(), header_size + slot_size);
+        assert_eq!(size_of::<ffi::EmptyTraitVtable>(), header_size + slot_size);
         let retired = __ffier_vtable_RetiredTrait::<Marker>();
         assert_eq!(retired._num_slots, 3);
-        assert_eq!(size_of::<RetiredTraitVtable>(), header_size + 4 * slot_size);
+        assert_eq!(
+            size_of::<ffi::RetiredTraitVtable>(),
+            header_size + 4 * slot_size
+        );
         assert!(retired.__reserved_0.is_none());
         assert!(retired.__reserved_1.is_none());
         assert!(retired.__reserved_2.is_none());
 
         let drops = Rc::new(Cell::new(0));
         unsafe {
-            ft_empty_trait_destroy(EmptyTrait::__into_raw_handle(Marker(drops.clone())));
+            ffi::ft_empty_trait_destroy(EmptyTrait::__into_raw_handle(Marker(drops.clone())));
         }
         assert_eq!(drops.get(), 1);
         unsafe {
-            ft_retired_trait_destroy(RetiredTrait::__into_raw_handle(Marker(drops.clone())));
+            ffi::ft_retired_trait_destroy(RetiredTrait::__into_raw_handle(Marker(drops.clone())));
         }
         assert_eq!(drops.get(), 2);
     }
@@ -216,9 +213,9 @@ mod tests {
     #[test]
     fn optional_api_is_discoverable_without_its_schema_feature() {
         init();
-        use ffi::Symbol;
+        use super::ffier::Symbol;
 
-        ffi::require(&[
+        ffier::require(&[
             Symbol::FtOptionalWidgetNew,
             Symbol::FtOptionalWidgetDestroy,
             Symbol::FtOptionalWidgetBase,
@@ -790,9 +787,9 @@ mod tests {
     #[test]
     fn unknown_error_code_is_preserved() {
         init();
-        let tag = ffier::compose_tag(1, 1);
+        let tag = ::ffier::compose_tag(1, 1);
         let err =
-            unsafe { TestError::from_ffi(ffier::ffier_result(tag, 999), core::ptr::null_mut()) };
+            unsafe { TestError::from_ffi(::ffier::ffier_result(tag, 999), core::ptr::null_mut()) };
         match &err {
             TestError::Unknown(unknown) => assert_eq!(unknown.code(), 999),
             other => panic!("expected an unknown code, got {other:?}"),

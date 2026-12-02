@@ -1,6 +1,6 @@
 use api::{
     TestErrorFatalData, TestErrorOpaqueUnitData, Widget, __ffier_vtable_ErrorForwarder,
-    ft_error_result, roundtrip_callback_error, test_error_drop_count,
+    ffi::ft_error_result, roundtrip_callback_error, test_error_drop_count,
 };
 
 include!(concat!(
@@ -174,10 +174,10 @@ fn fieldless_callbacks_materialize_native_errors_and_preserve_results() {
             let (result, handle) = invoke_callback(&callback, method);
             assert!(!handle.is_null());
             let native_result = unsafe { ft_error_result(handle) };
-            assert_eq!(ffier::ffier_result_code(native_result), code);
+            assert_eq!(::ffier::ffier_result_code(native_result), code);
             assert_eq!(
-                ffier::ffier_result_type_tag(native_result),
-                ffier::compose_tag(1, 1)
+                ::ffier::ffier_result_type_tag(native_result),
+                ::ffier::compose_tag(1, 1)
             );
             if let Some(result) = result {
                 assert_eq!(result, native_result);

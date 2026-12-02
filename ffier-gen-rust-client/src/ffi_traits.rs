@@ -7,7 +7,7 @@
 
 use ffier_schema::{Library, RefKind, Return, TypeKind, TypeRef};
 
-/// The token type each generated client defines at its root.
+/// The token type each generated client defines in its `ffi` module.
 pub(crate) const TOKEN: &str = "__FfierLocalToken";
 
 /// The client's alias for `<T as FfiType<TOKEN>>::CRepr`. Reserved
@@ -26,7 +26,7 @@ fn owned_client_type(tr: &TypeRef) -> String {
     if tr.optional {
         return "compile_error!(\"ffier: an optional owned string is unsupported\")".to_string();
     }
-    "ffi::OwnedStr".to_string()
+    "ffier::OwnedStr".to_string()
 }
 
 /// The token whose impls cover `tr`: the foreign client's for a foreign
@@ -98,7 +98,7 @@ impl TypeRefExt for TypeRef {
         if tok == TOKEN {
             format!("{C_REPR_ALIAS}<{ty}>")
         } else {
-            format!("<{ty} as ffier::FfiType<{tok}>>::CRepr")
+            format!("<{ty} as ::ffier::FfiType<{tok}>>::CRepr")
         }
     }
 
@@ -109,10 +109,10 @@ impl TypeRefExt for TypeRef {
                 RefKind::None => "into_raw",
                 RefKind::Shared | RefKind::Mut => "as_handle",
             };
-            format!("ffier::ClientHandle::<{tok}>::{method}({arg})")
+            format!("::ffier::ClientHandle::<{tok}>::{method}({arg})")
         } else {
             let ty = client_type(self, false);
-            format!("<{ty} as ffier::IntoC<{tok}>>::into_c({arg})")
+            format!("<{ty} as ::ffier::IntoC<{tok}>>::into_c({arg})")
         }
     }
 
@@ -127,9 +127,9 @@ impl TypeRefExt for TypeRef {
         let ty = client_type(self, false);
         let tok = token(self, lib);
         if handle {
-            format!("unsafe {{ <{ty} as ffier::ClientHandle<{tok}>>::from_raw({arg}) }}")
+            format!("unsafe {{ <{ty} as ::ffier::ClientHandle<{tok}>>::from_raw({arg}) }}")
         } else {
-            format!("unsafe {{ <{ty} as ffier::FromC<{tok}>>::from_c({arg}) }}")
+            format!("unsafe {{ <{ty} as ::ffier::FromC<{tok}>>::from_c({arg}) }}")
         }
     }
 }

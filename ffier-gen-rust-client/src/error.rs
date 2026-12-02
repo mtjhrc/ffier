@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use ffier_schema::{ErrorType, ErrorVariant, ErrorVariantData, ImplementableTrait, Library};
 
-use crate::ffi::{SymbolInfo, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
+use crate::ffi::{RawBindings, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
 use crate::ffi_traits::TypeRefExt;
 
 fn fieldless_variant_syntax(variant: &ErrorVariant) -> Option<String> {
@@ -37,7 +37,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "impl Drop for {handle_name} {{").unwrap();
     writeln!(
         out,
-        "    fn drop(&mut self) {{ if !self.0.is_null() {{ unsafe {{ {error_destroy_fn}(self.0) }} }} }}"
+        "    fn drop(&mut self) {{ if !self.0.is_null() {{ unsafe {{ ffi::{error_destroy_fn}(self.0) }} }} }}"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();
@@ -76,7 +76,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             .unwrap();
             writeln!(
                 out,
-                "        unsafe {{ {payload_fn}(self.0.handle() as *const core::ffi::c_void, {i}, __buf.as_mut_ptr() as *mut core::ffi::c_void, core::mem::size_of::<{c_repr}>()) }};"
+                "        unsafe {{ ffi::{payload_fn}(self.0.handle() as *const core::ffi::c_void, {i}, __buf.as_mut_ptr() as *mut core::ffi::c_void, core::mem::size_of::<{c_repr}>()) }};"
             )
             .unwrap();
             writeln!(
@@ -141,7 +141,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
             "    fn fieldless_handle(code: u32) -> {handle_name} {{"
         )
         .unwrap();
-        writeln!(out, "        let raw = unsafe {{ {prefix}_error_new(ffier::ffier_result({error_type_tag}u32, code)) }};").unwrap();
+        writeln!(out, "        let raw = unsafe {{ ffi::{prefix}_error_new(::ffier::ffier_result({error_type_tag}u32, code)) }};").unwrap();
         writeln!(
             out,
             "        assert!(!raw.is_null(), \"library cannot construct {} error code {{code}}\");",
@@ -185,11 +185,11 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     .unwrap();
     writeln!(
         out,
-        "    pub unsafe fn from_ffi(r: ffier::FfierResult, err_handle: *mut core::ffi::c_void) -> Self {{"
+        "    pub unsafe fn from_ffi(r: ::ffier::FfierResult, err_handle: *mut core::ffi::c_void) -> Self {{"
     )
     .unwrap();
-    writeln!(out, "        assert!(r != ffier::FFIER_RESULT_SUCCESS, \"cannot import a successful FFI result as an error\");").unwrap();
-    writeln!(out, "        let code = ffier::ffier_result_code(r);").unwrap();
+    writeln!(out, "        assert!(r != ::ffier::FFIER_RESULT_SUCCESS, \"cannot import a successful FFI result as an error\");").unwrap();
+    writeln!(out, "        let code = ::ffier::ffier_result_code(r);").unwrap();
     writeln!(out, "        let handle = {handle_name}(err_handle);").unwrap();
     writeln!(out, "        match code {{").unwrap();
     for v in &err.variants {
@@ -232,7 +232,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "    #[allow(dead_code)]").unwrap();
     writeln!(
         out,
-        "    fn into_ffi(self) -> (ffier::FfierResult, *mut core::ffi::c_void) {{"
+        "    fn into_ffi(self) -> (::ffier::FfierResult, *mut core::ffi::c_void) {{"
     )
     .unwrap();
     writeln!(out, "        let (code, handle) = match self {{").unwrap();
@@ -265,7 +265,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "        core::mem::forget(handle);").unwrap();
     writeln!(
         out,
-        "        (ffier::ffier_result({error_type_tag}u32, code), raw)"
+        "        (::ffier::ffier_result({error_type_tag}u32, code), raw)"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
@@ -273,7 +273,11 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     // Status-only conversion, for callers that pass a null `err_out`. Deriving
     // the code from the variant avoids materializing a handle nobody would own.
     writeln!(out, "    #[allow(dead_code)]").unwrap();
-    writeln!(out, "    fn ffi_result_of(&self) -> ffier::FfierResult {{").unwrap();
+    writeln!(
+        out,
+        "    fn ffi_result_of(&self) -> ::ffier::FfierResult {{"
+    )
+    .unwrap();
     writeln!(out, "        let code = match self {{").unwrap();
     for v in &err.variants {
         if let Some(syntax) = fieldless_variant_syntax(v) {
@@ -288,7 +292,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     writeln!(out, "        }};").unwrap();
     writeln!(
         out,
-        "        ffier::ffier_result({error_type_tag}u32, code)"
+        "        ::ffier::ffier_result({error_type_tag}u32, code)"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
@@ -317,7 +321,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     for variant in &err.variants {
         if let Some(syntax) = fieldless_variant_syntax(variant) {
             writeln!(out, "            Self::{syntax} => {{").unwrap();
-            writeln!(out, "                let message = unsafe {{ {prefix}_result_message(ffier::ffier_result({error_type_tag}u32, {}u32)) }};", variant.code).unwrap();
+            writeln!(out, "                let message = unsafe {{ ffi::{prefix}_result_message(::ffier::ffier_result({error_type_tag}u32, {}u32)) }};", variant.code).unwrap();
             if has_error_handle {
                 writeln!(
                     out,
@@ -345,7 +349,7 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
         writeln!(out, "            Self::Unknown(unknown) => {{").unwrap();
         writeln!(out, "                let handle = unknown.handle.handle();").unwrap();
         writeln!(out, "                if handle.is_null() {{").unwrap();
-        writeln!(out, "                    let message = unsafe {{ {prefix}_result_message(ffier::ffier_result({error_type_tag}u32, unknown.code)) }};").unwrap();
+        writeln!(out, "                    let message = unsafe {{ ffi::{prefix}_result_message(::ffier::ffier_result({error_type_tag}u32, unknown.code)) }};").unwrap();
         writeln!(
             out,
             "                    return f.write_str(unsafe {{ message.as_str_unchecked() }});"
@@ -379,17 +383,17 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
     .unwrap();
         writeln!(
             out,
-            "        let __vtable: &'static {} = __ffier_vtable_PushStr::<FmtWriter>();",
+            "        let __vtable: &'static ffi::{} = __ffier_vtable_PushStr::<FmtWriter>();",
             push_str_info.vtable_name
         )
         .unwrap();
-        writeln!(out, "        let mut __temp = ffier::FfierHandle {{").unwrap();
+        writeln!(out, "        let mut __temp = ::ffier::FfierHandle {{").unwrap();
         writeln!(out, "            type_tag: {}u32,", push_str_info.type_tag).unwrap();
         writeln!(out, "            metadata: 0,").unwrap();
-        writeln!(out, "            value: ffier::VtableHandle {{").unwrap();
+        writeln!(out, "            value: ::ffier::VtableHandle {{").unwrap();
         writeln!(
             out,
-            "                vtable_ptr: __vtable as *const {} as *const core::ffi::c_void,",
+            "                vtable_ptr: __vtable as *const ffi::{} as *const core::ffi::c_void,",
             push_str_info.vtable_name
         )
         .unwrap();
@@ -402,12 +406,12 @@ pub(crate) fn emit_error(out: &mut String, err: &ErrorType, lib: &Library) {
         writeln!(out, "        }};").unwrap();
         writeln!(
         out,
-        "        let __writer_handle = &mut __temp as *mut ffier::FfierHandle<ffier::VtableHandle> as *mut core::ffi::c_void;"
+        "        let __writer_handle = &mut __temp as *mut ::ffier::FfierHandle<::ffier::VtableHandle> as *mut core::ffi::c_void;"
     )
     .unwrap();
         writeln!(
             out,
-            "        unsafe {{ {error_msg_fn}(__error_handle, __writer_handle) }};"
+            "        unsafe {{ ffi::{error_msg_fn}(__error_handle, __writer_handle) }};"
         )
         .unwrap();
         writeln!(out, "        Ok(())").unwrap();
@@ -465,10 +469,9 @@ fn find_push_str_trait(lib: &Library) -> PushStrTraitInfo {
 /// the user's error enum, while still making the symbols available for
 /// GLib-style Result wrappers.
 pub(crate) fn emit_error_trait_externs(
-    out: &mut String,
     tr: &ImplementableTrait,
     lib: &Library,
-    symbols: &mut Vec<SymbolInfo>,
+    raw: &mut RawBindings,
 ) {
     let mut fns = Vec::new();
     for m in &tr.methods {
@@ -480,7 +483,7 @@ pub(crate) fn emit_error_trait_externs(
         vec!["handle: *mut core::ffi::c_void".to_string()],
         String::new(),
     ));
-    emit_extern_fns(out, &fns, tr.cfg.as_ref(), symbols);
+    emit_extern_fns(raw, &fns, tr.cfg.as_ref());
 }
 
 /// Look up the error trait's `result` dispatch ffi_name and `destroy` ffi_name

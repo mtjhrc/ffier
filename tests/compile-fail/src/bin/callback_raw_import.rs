@@ -6,7 +6,7 @@ mod callback;
 use callback::{BorrowedFruit, api};
 use ffier::ClientHandle;
 
-type Tok = api::__FfierLocalToken;
+type Tok = api::ffi::__FfierLocalToken;
 
 fn main() {
     let local = 1;
