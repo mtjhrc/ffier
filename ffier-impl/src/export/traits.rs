@@ -1,6 +1,6 @@
 //! Export traits, dynamic dispatch forwarding, and callback metadata.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
 
 use ffier_schema::ThreadSafety;
@@ -545,12 +545,12 @@ pub(super) fn implementable_inner(args: ImplementableArgs, trait_item: ItemTrait
 
     let mut default_helpers: Vec<proc_macro2::TokenStream> = Vec::new();
     // Map from method name → helper fn ident (only for methods with defaults)
-    let mut default_helper_names: HashMap<String, syn::Ident> = HashMap::new();
+    let mut default_helper_names: BTreeMap<String, syn::Ident> = BTreeMap::new();
     // Predicates under which a helper exists, keyed by helper ident. Helper
     // names drop the method's cfg, so cfg-exclusive variants of one method share
     // a helper ident and each contributes a predicate. Empty means the helper
     // exists wherever the trait does.
-    let mut default_helper_cfgs: HashMap<String, Vec<proc_macro2::TokenStream>> = HashMap::new();
+    let mut default_helper_cfgs: BTreeMap<String, Vec<proc_macro2::TokenStream>> = BTreeMap::new();
 
     // Build modified trait: replace default bodies with helper calls
     // and strip #[ffier(index = N)] attributes (consumed by macro).
