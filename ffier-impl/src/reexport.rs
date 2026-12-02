@@ -1,6 +1,6 @@
 //! Reexport FFI metadata and definition-site helper modules.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
@@ -13,7 +13,7 @@ pub(crate) fn reexport_helpers(
     names: &[&syn::Ident],
     cfg_attr: &proc_macro2::TokenStream,
 ) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
-    reexport_helpers_with(names, cfg_attr, &HashMap::new())
+    reexport_helpers_with(names, cfg_attr, &BTreeMap::new())
 }
 
 /// [`reexport_helpers`] with per-name predicates.
@@ -25,7 +25,7 @@ pub(crate) fn reexport_helpers(
 pub(crate) fn reexport_helpers_with(
     names: &[&syn::Ident],
     cfg_attr: &proc_macro2::TokenStream,
-    name_cfgs: &HashMap<String, Vec<proc_macro2::TokenStream>>,
+    name_cfgs: &BTreeMap<String, Vec<proc_macro2::TokenStream>>,
 ) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     let helper_mod = names[0];
     let bundle_name = format_ident!("{helper_mod}_reexports");
