@@ -49,6 +49,8 @@
 - The C header separates declarations with blank lines, marks sections with
   banners, and keeps consecutive declarations under one guard in one `#if`
   block, with no empty blocks.
+- The C header declares Windows handles as `HANDLE` instead of `void *`, and
+  includes `<windows.h>` on Windows when a declaration passes one.
 
 ### Fixed
 
