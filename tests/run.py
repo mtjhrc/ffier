@@ -84,8 +84,10 @@ def syntax(source):
     msvc_environment()
     if WINDOWS:
         run('cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC', '/Zs', '/I' + str(TARGET), source)
+        run('cl', '/nologo', '/std:c++17', '/W4', '/WX', '/TP', '/Zs', '/I' + str(TARGET), source)
     else:
         run('cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', TARGET, '-x', 'c', '-fsyntax-only', source)
+        run('c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', TARGET, '-x', 'c++', '-fsyntax-only', source)
 
 
 def check_header():
