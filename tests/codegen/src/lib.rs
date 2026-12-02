@@ -57,7 +57,7 @@ pub fn write_rust_client(
     if let Some(transform) = transform {
         transform(&mut lib);
     }
-    let src = ffier_gen_rust_client::generate(&lib);
+    let src = ffier_gen_rust_client::generate(&lib).map_err(CodegenError::InvalidSchema)?;
     let out = out_dir.join("generated.rs");
     std::fs::write(&out, &src)
         .map_err(|e| CodegenError::InvalidSchema(format!("write {}: {e}", out.display())))?;
