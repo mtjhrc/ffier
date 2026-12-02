@@ -98,7 +98,7 @@ impl TypeRefExt for TypeRef {
         if tok == TOKEN {
             format!("{C_REPR_ALIAS}<{ty}>")
         } else {
-            format!("<{ty} as ::ffier::FfiType<{tok}>>::CRepr")
+            format!("<{ty} as ::ffier_rt::FfiType<{tok}>>::CRepr")
         }
     }
 
@@ -109,10 +109,10 @@ impl TypeRefExt for TypeRef {
                 RefKind::None => "into_raw",
                 RefKind::Shared | RefKind::Mut => "as_handle",
             };
-            format!("::ffier::ClientHandle::<{tok}>::{method}({arg})")
+            format!("::ffier_rt::ClientHandle::<{tok}>::{method}({arg})")
         } else {
             let ty = client_type(self, false);
-            format!("<{ty} as ::ffier::IntoC<{tok}>>::into_c({arg})")
+            format!("<{ty} as ::ffier_rt::IntoC<{tok}>>::into_c({arg})")
         }
     }
 
@@ -127,9 +127,9 @@ impl TypeRefExt for TypeRef {
         let ty = client_type(self, false);
         let tok = token(self, lib);
         if handle {
-            format!("unsafe {{ <{ty} as ::ffier::ClientHandle<{tok}>>::from_raw({arg}) }}")
+            format!("unsafe {{ <{ty} as ::ffier_rt::ClientHandle<{tok}>>::from_raw({arg}) }}")
         } else {
-            format!("unsafe {{ <{ty} as ::ffier::FromC<{tok}>>::from_c({arg}) }}")
+            format!("unsafe {{ <{ty} as ::ffier_rt::FromC<{tok}>>::from_c({arg}) }}")
         }
     }
 }

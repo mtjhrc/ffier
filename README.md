@@ -117,7 +117,7 @@ ffier-dynlookup = ["dep:libloading"]
 ffier-strong = []
 
 [dependencies]
-ffier = { package = "ffier-rt", version = "..." }
+ffier-rt = "..."
 libloading = { version = "0.8", optional = true }
 ```
 
@@ -135,8 +135,7 @@ keep the DLL loaded while the client is in use.
 Generated clients expose the library's safe types and functions at the root.
 The `ffi` module contains raw C bindings and vtable layouts. The `ffier`
 module contains symbol loading, configuration, and `OwnedStr`.
-Use `::ffier` to refer to the runtime crate from the scope that includes the
-generated source.
+Generated code refers to the runtime crate as `::ffier_rt`.
 With `ffier-dynlookup`, configure the lookup source once:
 
 ```rust

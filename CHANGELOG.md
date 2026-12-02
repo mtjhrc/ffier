@@ -17,6 +17,7 @@
   defines them at the crate root.
 - Generated Rust clients expose raw symbols and vtable layouts under `ffi`.
   Symbol loading and configuration move to the generated `ffier` module.
+- Generated Rust clients depend directly on `ffier-rt` under its package name.
 - Generated Rust clients take and return owned strings as `ffier::OwnedStr`,
   freed through the library, instead of `Box<str>`.
 - Exported enums, bitflags and value structs defined in a submodule of another

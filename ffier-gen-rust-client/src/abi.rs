@@ -43,7 +43,7 @@ pub(crate) fn push_return_and_out_params(
         AbiReturn::Value(tr) => format!(" -> {}", tr.c_repr_static(lib)),
         AbiReturn::Bool => " -> bool".to_string(),
         AbiReturn::Handle(_) => " -> *mut core::ffi::c_void".to_string(),
-        AbiReturn::FfierResult => " -> ::ffier::FfierResult".to_string(),
+        AbiReturn::FfierResult => " -> ::ffier_rt::FfierResult".to_string(),
     }
 }
 

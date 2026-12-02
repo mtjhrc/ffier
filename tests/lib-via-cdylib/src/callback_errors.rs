@@ -47,7 +47,7 @@ fn opaque_payloads_use_the_same_variant_data_wrapper() {
 fn invoke_callback(
     callback: &ForwardingError,
     method: u32,
-) -> (Option<ffier::FfierResult>, *mut core::ffi::c_void) {
+) -> (Option<::ffier_rt::FfierResult>, *mut core::ffi::c_void) {
     let vtable = __ffier_vtable_ErrorForwarder::<ForwardingError>();
     let user_data = callback as *const ForwardingError as *mut core::ffi::c_void;
     let mut returned_handle = core::ptr::null_mut();
@@ -174,10 +174,10 @@ fn fieldless_callbacks_materialize_native_errors_and_preserve_results() {
             let (result, handle) = invoke_callback(&callback, method);
             assert!(!handle.is_null());
             let native_result = unsafe { ft_error_result(handle) };
-            assert_eq!(::ffier::ffier_result_code(native_result), code);
+            assert_eq!(::ffier_rt::ffier_result_code(native_result), code);
             assert_eq!(
-                ::ffier::ffier_result_type_tag(native_result),
-                ::ffier::compose_tag(1, 1)
+                ::ffier_rt::ffier_result_type_tag(native_result),
+                ::ffier_rt::compose_tag(1, 1)
             );
             if let Some(result) = result {
                 assert_eq!(result, native_result);

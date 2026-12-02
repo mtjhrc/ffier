@@ -119,6 +119,7 @@ fn raw_bindings_and_loading_have_separate_namespaces() {
     assert!(raw.contains("pub fn probe_windows_free("));
     assert!(raw.contains("pub unsafe fn probe_windows_free("));
     assert!(raw.contains("pub struct CallbackVtable"));
+    assert!(raw.contains("::ffier_rt::FfiType"));
     assert!(!raw.contains("pub enum Symbol"));
     assert!(loader.contains("pub enum Symbol"));
     assert!(loader.contains("pub fn require("));
