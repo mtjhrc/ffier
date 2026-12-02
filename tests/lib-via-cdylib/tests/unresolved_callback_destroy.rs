@@ -33,7 +33,7 @@ impl Fruit for PanicsWhenBoxed {
         tags.len() as i32
     }
 
-    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> {
+    fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> {
         panic!("boxing failed")
     }
 }

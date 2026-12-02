@@ -41,13 +41,13 @@ fn emit_conversions_generic(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl {impl_generics}::ffier::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
+        "impl {impl_generics}::ffier_rt::FfiType<{TOKEN}> for {ty} {{ type CRepr = {repr}; }}"
     )
     .unwrap();
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl {impl_generics}::ffier::IntoC<{TOKEN}> for {ty} {{"
+        "impl {impl_generics}::ffier_rt::IntoC<{TOKEN}> for {ty} {{"
     )
     .unwrap();
     writeln!(out, "    fn into_c(self) -> {repr} {{ {into_c} }}").unwrap();
@@ -55,7 +55,7 @@ fn emit_conversions_generic(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl {impl_generics}::ffier::FromC<{TOKEN}> for {ty} {{"
+        "impl {impl_generics}::ffier_rt::FromC<{TOKEN}> for {ty} {{"
     )
     .unwrap();
     writeln!(
@@ -74,7 +74,7 @@ fn emit_transparent(out: &mut String, cfg: Option<&Cfg>, impl_generics: &str, ty
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "unsafe impl {impl_generics}::ffier::FfiTransparent<{TOKEN}> for {ty} {{}}"
+        "unsafe impl {impl_generics}::ffier_rt::FfiTransparent<{TOKEN}> for {ty} {{}}"
     )
     .unwrap();
 }

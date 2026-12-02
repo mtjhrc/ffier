@@ -20,7 +20,7 @@ mod thread_tests {
 
 // Manual extern for the hand-written debug bridge function.
 unsafe extern "C" {
-    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ::ffier::FfierBytes;
+    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ::ffier_rt::FfierBytes;
 }
 
 #[cfg(test)]
@@ -107,7 +107,7 @@ mod callback_boxing_panics {
             unreachable!("never boxed, so never called")
         }
 
-        fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> {
+        fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> {
             panic!("boxing failed")
         }
     }
@@ -184,7 +184,7 @@ mod tests {
         }
 
         let slot_size = size_of::<Option<unsafe extern "C" fn()>>();
-        let header_size = size_of::<::ffier::VtableHeader>();
+        let header_size = size_of::<::ffier_rt::VtableHeader>();
         let empty = __ffier_vtable_EmptyTrait::<Marker>();
         assert_eq!(empty._num_slots, 0);
         assert_eq!(size_of::<ffi::EmptyTraitVtable>(), header_size + slot_size);
@@ -788,9 +788,10 @@ mod tests {
     #[test]
     fn unknown_error_code_is_preserved() {
         init();
-        let tag = ::ffier::compose_tag(1, 1);
-        let err =
-            unsafe { TestError::from_ffi(::ffier::ffier_result(tag, 999), core::ptr::null_mut()) };
+        let tag = ::ffier_rt::compose_tag(1, 1);
+        let err = unsafe {
+            TestError::from_ffi(::ffier_rt::ffier_result(tag, 999), core::ptr::null_mut())
+        };
         match &err {
             TestError::Fatal(fatal) => assert_eq!(fatal.code(), 999),
             other => panic!("expected the catch-all, got {other:?}"),

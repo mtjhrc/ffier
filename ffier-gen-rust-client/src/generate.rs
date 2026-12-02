@@ -126,7 +126,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
     writeln!(
         raw.declarations,
         "#[doc(hidden)]\npub struct {TOKEN};\n\
-         #[doc(hidden)]\npub type {C_REPR_ALIAS}<T> = <T as ::ffier::FfiType<{TOKEN}>>::CRepr;\n"
+         #[doc(hidden)]\npub type {C_REPR_ALIAS}<T> = <T as ::ffier_rt::FfiType<{TOKEN}>>::CRepr;\n"
     )
     .unwrap();
 
@@ -150,7 +150,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         let mut error_fns = vec![
             extern_fn_private(
                 &format!("{}_error_new", lib.prefix),
-                vec!["r: ::ffier::FfierResult".to_string()],
+                vec!["r: ::ffier_rt::FfierResult".to_string()],
                 " -> *mut core::ffi::c_void".to_string(),
             ),
             extern_fn_private(
@@ -172,8 +172,8 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         {
             error_fns.push(extern_fn_private(
                 &format!("{}_result_message", lib.prefix),
-                vec!["r: ::ffier::FfierResult".to_string()],
-                " -> ::ffier::FfierBytes".to_string(),
+                vec!["r: ::ffier_rt::FfierResult".to_string()],
+                " -> ::ffier_rt::FfierBytes".to_string(),
             ));
         }
         emit_extern_fns(&mut raw, &error_fns, None);
@@ -189,7 +189,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
 
     // Library-side allocation helpers. Memory the library allocates must be
     // freed by the library, so both of these are library symbols rather than
-    // ffier:: runtime helpers.
+    // ffier-rt helpers.
     let mut alloc_fns = Vec::new();
     if let Some(name) = &handle_allocator {
         alloc_fns.push(extern_fn_private(
@@ -209,7 +209,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
     // Owned strings the library allocates: freed only through it.
     let owned_free_fns = vec![extern_fn_private(
         &format!("{}_str_free", lib.prefix),
-        vec!["value: ::ffier::FfierBytes".to_string()],
+        vec!["value: ::ffier_rt::FfierBytes".to_string()],
         String::new(),
     )];
     emit_extern_fns(&mut raw, &owned_free_fns, None);
@@ -297,7 +297,7 @@ fn emit_owned_types(out: &mut String, prefix: &str) {
         r#"
 /// An owned string the library allocated. Dropping it frees it through the
 /// library; passing it to a library function hands it back.
-pub struct OwnedStr(::ffier::FfierBytes);
+pub struct OwnedStr(::ffier_rt::FfierBytes);
 
 // SAFETY: it owns plain bytes, freed through the library's thread-safe
 // allocator.
@@ -330,16 +330,16 @@ impl core::fmt::Display for OwnedStr {{
     }}
 }}
 
-impl ::ffier::FfiType<super::ffi::{TOKEN}> for OwnedStr {{
-    type CRepr = ::ffier::FfierBytes;
+impl ::ffier_rt::FfiType<super::ffi::{TOKEN}> for OwnedStr {{
+    type CRepr = ::ffier_rt::FfierBytes;
 }}
-impl ::ffier::IntoC<super::ffi::{TOKEN}> for OwnedStr {{
-    fn into_c(self) -> ::ffier::FfierBytes {{
+impl ::ffier_rt::IntoC<super::ffi::{TOKEN}> for OwnedStr {{
+    fn into_c(self) -> ::ffier_rt::FfierBytes {{
         core::mem::ManuallyDrop::new(self).0
     }}
 }}
-impl ::ffier::FromC<super::ffi::{TOKEN}> for OwnedStr {{
-    unsafe fn from_c(repr: ::ffier::FfierBytes) -> Self {{
+impl ::ffier_rt::FromC<super::ffi::{TOKEN}> for OwnedStr {{
+    unsafe fn from_c(repr: ::ffier_rt::FfierBytes) -> Self {{
         Self(repr)
     }}
 }}
