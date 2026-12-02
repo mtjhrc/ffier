@@ -58,6 +58,7 @@
 - A library without fallible functions or callbacks gets a C header: the schema
   pruned the result, string and vtable handle types that every library's
   utility functions name, and the generator panicked.
+- Exported bridges and trait helpers expand in the same order on every build.
 - The C header generator rejects a constant, primitives prefix or header guard
   in its `{PREFIX}_CFG_*` guard macro namespace, such as `FT_CFG_FEATURE_X`
   from `CfgFeature::X`; it changed which guarded declarations a consumer saw.

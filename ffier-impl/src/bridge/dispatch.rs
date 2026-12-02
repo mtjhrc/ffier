@@ -1,6 +1,6 @@
 //! Trait dispatch lookup, concrete parameter dispatch, and self dispatch bridges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -14,13 +14,13 @@ use super::returns::wrap_return;
 use super::signature::c_signature_for_method;
 
 /// Maps trait names to their concrete dispatch variants.
-pub(super) type TraitMap = HashMap<String, TraitDispatchInfo>;
+pub(super) type TraitMap = BTreeMap<String, TraitDispatchInfo>;
 
 /// Maps error type names to their metadata (type tag, path, variants).
 ///
 /// Used by bridge generation to emit `ffier_result(type_tag, code)`
 /// with the correct type tag for `Result<T, E>` returns.
-pub(super) type ErrorMap = HashMap<String, ErrorInfo>;
+pub(super) type ErrorMap = BTreeMap<String, ErrorInfo>;
 
 pub(super) struct ErrorInfo {
     pub(super) type_tag: u32,
