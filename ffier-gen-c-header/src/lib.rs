@@ -57,8 +57,10 @@ pub struct Options {
 
 /// Generate a C header string from a library schema.
 ///
-/// Returns an error for unsupported predicates or conflicting assumptions.
+/// Returns an error for an incompatible schema version, unsupported predicates,
+/// or conflicting assumptions.
 pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, String> {
+    lib.validate_version()?;
     cfg::validate_library(lib)?;
     let assumptions = cfg::Assumptions::new(&lib.prefix, opts)?;
     let mut out = String::new();

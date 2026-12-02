@@ -92,6 +92,9 @@ ffier::generate_bridge!(external = mylib::__ffier_mylib_metadata,
 ```
 
 `schema_output` is the JSON schema path, relative to `CARGO_MANIFEST_DIR`.
+Generated schemas include `metadata.version`. The C header and Rust client
+generators require an exact version match. The metadata object accepts only
+the `version` key.
 Feed it to the standalone generators:
 
 ```bash

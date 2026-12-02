@@ -1,9 +1,10 @@
 use ffier_gen_c_header::{Options, UnspecifiedFeatures, generate};
-use ffier_schema::{Cfg, Library};
+use ffier_schema::{Cfg, Library, SCHEMA_VERSION};
 use serde_json::{Value, json};
 
 fn schema() -> Value {
     json!({
+        "metadata": {"version": SCHEMA_VERSION},
         "prefix": "ft",
         "type_registry": {
             "Result": {"kind": {"primitive": {"c_type": "FtResult"}}, "bless": "result"},
@@ -17,6 +18,17 @@ fn schema() -> Value {
         },
         "exported_types": [], "errors": [], "traits": [], "trait_impls": []
     })
+}
+
+#[test]
+fn rejects_incompatible_schema_versions() {
+    let mut library: Library = serde_json::from_value(schema()).unwrap();
+    for version in ["0.3.1", "99.0.0"] {
+        library.metadata.version = version.into();
+        let error = generate(&library, "TEST_H", &Options::default()).unwrap_err();
+        assert!(error.contains(version), "{error}");
+        assert!(error.contains(SCHEMA_VERSION), "{error}");
+    }
 }
 
 fn header(schema: Value) -> String {
