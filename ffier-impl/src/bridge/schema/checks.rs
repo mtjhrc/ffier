@@ -80,8 +80,12 @@ impl TypeChecks {
         })
     }
 
-    fn assert_type(&self, rust_type: &TokenStream, actual: &TokenStream) -> Option<TokenStream> {
-        let tr = self.resolver.type_ref_from_tokens(rust_type).ok()?;
+    fn assert_type(
+        &self,
+        rust_type: &syn::Type,
+        actual: &impl quote::ToTokens,
+    ) -> Option<TokenStream> {
+        let tr = self.resolver.type_ref_from_syn(rust_type).ok()?;
         let base = self.declared_type(&tr.type_name)?;
         // An array field (`[T; N]`) is checked as a whole; the borrow of a
         // `&[T; N]` parameter is not part of its element pair.

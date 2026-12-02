@@ -631,7 +631,7 @@ fn build_schema(
     {
         let mut record_foreign = |tp: &MetaTypePair| -> syn::Result<()> {
             if let Some(fc) = &tp.foreign_crate {
-                let type_ref = resolver.type_ref_from_tokens(&tp.rust_type)?;
+                let type_ref = resolver.type_ref_from_syn(&tp.rust_type)?;
                 let type_name = type_ref.type_name;
                 let crate_path = fc.to_string().replace(' ', "");
                 let entry = ffier_schema::TypeEntry {
