@@ -13,6 +13,8 @@
 
 mod cfg;
 
+use std::collections::{HashMap, HashSet};
+
 use cfg::Header;
 pub use cfg::UnspecifiedFeatures;
 
@@ -211,10 +213,11 @@ fn emit_value_structs(out: &mut Header, lib: &Library, assumptions: &cfg::Assump
     for value in ordered {
         cfg::block(out, assumptions, value.cfg.as_ref(), |out| {
             out.push_str("typedef struct {\n");
+            let mut names = CNames::new(&[]);
             for field in &value.fields {
                 out.push_str(&format!(
                     "    {};\n",
-                    lib.c_field_declarator(&field.type_ref, &c_ident(&field.name))
+                    lib.c_field_declarator(&field.type_ref, &names.of(&field.name))
                 ));
             }
             out.push_str(&format!("}} {};\n\n", value.c_name));
@@ -568,20 +571,22 @@ fn emit_vtable_section(
 
     // Emit virtual method slots after drop at struct position 0.
     // Method index N occupies struct position N+1.
+    let mut slot_names = CNames::new(&["_num_slots", "_reserved1", "_reserved2", "drop"]);
     for slot in 0..tr.num_slots {
         if let Some(variants) = methods_by_index.get(&slot) {
             for m in variants {
                 cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
                     // Build the function pointer signature
                     let mut params = vec!["void* self_data".to_string()];
-                    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+                    let ret_type =
+                        push_params_and_return(&m.params, &m.ret, lib, &["self_data"], &mut params);
 
                     let params_str = params.join(", ");
                     emit_doc_comment(out, &[], &m.ret, "    ");
                     emit_callback_error_contract(out, &m.ret, lib);
                     out.push_str(&format!(
                         "    {ret_type} (*{})({params_str});\n",
-                        c_ident(&m.name)
+                        slot_names.of(&m.name)
                     ));
                 });
             }
@@ -721,7 +726,7 @@ fn emit_free_functions(
             emit_doc_comment(out, &f.doc, &f.ret, "");
 
             let mut params: Vec<String> = Vec::new();
-            let ret_type = push_params_and_return(&f.params, &f.ret, lib, &mut params);
+            let ret_type = push_params_and_return(&f.params, &f.ret, lib, &[], &mut params);
 
             write_decl(out, &ret_type, &f.ffi_name, &params.join(", "), opts);
         });
@@ -811,11 +816,11 @@ fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
     }
 }
 
-/// A Rust name as a C identifier. A name that a C or C++ compiler would not
-/// read as an identifier gets a trailing `_` (`stdin` becomes `stdin_`): a
-/// keyword of either language, or an object-like macro that a standard
-/// header, `<windows.h>` or a GNU dialect defines.
-fn c_ident(name: &str) -> String {
+/// Whether C or C++ cannot read `name` as an identifier of its own: a keyword
+/// of either language; an object-like macro of a standard header,
+/// `<windows.h>` or a GNU dialect; a name without lowercase letters, the form
+/// macros take (`ERROR`, `NULL`); or a name C reserves (`_Bool`, `__x`).
+fn is_reserved(name: &str) -> bool {
     const RESERVED: &str = concat!(
         // Keywords of C (to C23) and C++ (to C++20).
         "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t ",
@@ -830,18 +835,60 @@ fn c_ident(name: &str) -> String {
         // Macros of <stdio.h>, <errno.h>, <complex.h> and <stdnoreturn.h>.
         "complex errno imaginary noreturn stderr stdin stdout ",
         // Macros of <windows.h>.
-        "far hyper interface near pascal small ",
+        "cdecl far hyper interface near pascal small ",
         // Predefined by GNU C dialects.
         "i386 linux unix",
     );
-    if RESERVED.split_whitespace().any(|reserved| reserved == name) {
-        format!("{name}_")
-    } else {
-        name.to_string()
+    RESERVED.split_whitespace().any(|reserved| reserved == name)
+        || !name.contains(|c: char| c.is_ascii_lowercase())
+        || name.starts_with("__")
+        || (name.strip_prefix('_'))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// The C names of the Rust names one declaration declares: a function's
+/// parameters, a struct's fields or a vtable's slots. A Rust name keeps one C
+/// name, which gets `_` appended while it [is reserved](is_reserved) or
+/// another name of the declaration, including a generated one, has it.
+struct CNames {
+    assigned: HashMap<String, String>,
+    taken: HashSet<String>,
+}
+
+impl CNames {
+    fn new(generated: &[&str]) -> Self {
+        let taken = generated.iter().map(|name| name.to_string()).collect();
+        Self {
+            assigned: HashMap::new(),
+            taken,
+        }
+    }
+
+    fn of(&mut self, name: &str) -> String {
+        if let Some(ident) = self.assigned.get(name) {
+            return ident.clone();
+        }
+        let ident = self.fresh(name);
+        self.assigned.insert(name.to_string(), ident.clone());
+        ident
+    }
+
+    /// A C name for a name the declaration generates, such as a slice's
+    /// `*_len`: one no other name of the declaration has.
+    fn fresh(&mut self, name: &str) -> String {
+        let mut ident = name.to_string();
+        if is_reserved(name) {
+            ident.push('_');
+        }
+        while !self.taken.insert(ident.clone()) {
+            ident.push('_');
+        }
+        ident
     }
 }
 
-fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
+fn format_c_params(params: &[Param], lib: &Library, generated: &[&str], out: &mut Vec<String>) {
+    let mut names = CNames::new(generated);
     for p in params {
         match &p.param_type {
             ParamType::Regular(type_ref) => {
@@ -850,17 +897,17 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                     Some(note) => format!(" /* {note} */"),
                     None => String::new(),
                 };
-                out.push(format!("{} {}{comment}", c_type, c_ident(&p.name)));
+                out.push(format!("{} {}{comment}", c_type, names.of(&p.name)));
             }
             ParamType::Slice { c_params, .. } => {
                 for cp in c_params {
-                    out.push(format!("{} {}", cp.c_type, c_ident(&cp.name)));
+                    out.push(format!("{} {}", cp.c_type, names.fresh(&cp.name)));
                 }
             }
             // `T name[N]`: an array declarator, which decays to the same
             // element pointer the bridge's extern signature names.
             ParamType::FixedArray { element } => {
-                let declarator = lib.c_param_declarator(element, &c_ident(&p.name));
+                let declarator = lib.c_param_declarator(element, &names.of(&p.name));
                 match ownership_note(element, lib) {
                     Some(note) => out.push(format!("{declarator} /* each element: {note} */")),
                     None => out.push(declarator),
@@ -908,7 +955,7 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                 out.push(format!(
                     "{} {} /* {} */",
                     c_type,
-                    c_ident(&p.name),
+                    names.of(&p.name),
                     requirements.join("; ")
                 ));
             }
@@ -943,7 +990,8 @@ fn build_c_declaration_parts(handle_c_name: &str, m: &Method, lib: &Library) -> 
         }
     }
 
-    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+    let receiver: &[&str] = if params.is_empty() { &[] } else { &["handle"] };
+    let ret_type = push_params_and_return(&m.params, &m.ret, lib, receiver, &mut params);
 
     let params_str = params.join(", ");
     (ret_type, params_str)
@@ -957,7 +1005,7 @@ fn build_dispatch_declaration_parts(
     lib: &Library,
 ) -> (String, String) {
     let mut params = vec![format!("{handle_c_name} handle")];
-    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &["handle"], &mut params);
 
     let params_str = params.join(", ");
     (ret_type, params_str)
@@ -991,27 +1039,39 @@ fn push_params_and_return(
     params: &[Param],
     ret: &Return,
     lib: &Library,
+    receiver: &[&str],
     out: &mut Vec<String>,
 ) -> String {
-    format_c_params(params, lib, out);
-    let (ret_type, extra_params) = format_return_and_out_params(ret, lib);
-    out.extend(extra_params);
+    let (ret_type, out_params) = format_return_and_out_params(ret, lib);
+    let generated: Vec<&str> = (receiver.iter().copied())
+        .chain(out_params.iter().map(|(_, name)| *name))
+        .collect();
+    format_c_params(params, lib, &generated, out);
+    out.extend(
+        out_params
+            .into_iter()
+            .map(|(pointee, name)| format!("{pointee}* {name}")),
+    );
     ret_type
 }
 
 /// Compute the C return type and any extra out-parameters for a method,
-/// following [`Return::c_abi`]. Returns `(c_return_type, extra_params_to_append)`.
-fn format_return_and_out_params(ret: &Return, lib: &Library) -> (String, Vec<String>) {
+/// following [`Return::c_abi`]. Returns the C return type and each out-parameter's
+/// pointee type and name.
+fn format_return_and_out_params(
+    ret: &Return,
+    lib: &Library,
+) -> (String, Vec<(String, &'static str)>) {
     let (abi_ret, out_params) = ret.c_abi(&lib.type_registry);
     let out_params = out_params
         .iter()
         .map(|p| match p {
-            AbiOutParam::Result(tr) => format!("{}* result", lib.c_type_of_ref(tr)),
-            AbiOutParam::ResultIsSome => "bool* result_is_some".to_string(),
-            AbiOutParam::ErrOut => {
-                let error_c = blessed_c_type(lib, ffier_schema::Blessing::ErrorTrait);
-                format!("{error_c}* err_out")
-            }
+            AbiOutParam::Result(tr) => (lib.c_type_of_ref(tr), "result"),
+            AbiOutParam::ResultIsSome => ("bool".to_string(), "result_is_some"),
+            AbiOutParam::ErrOut => (
+                blessed_c_type(lib, ffier_schema::Blessing::ErrorTrait),
+                "err_out",
+            ),
         })
         .collect();
     let ret_type = match abi_ret {

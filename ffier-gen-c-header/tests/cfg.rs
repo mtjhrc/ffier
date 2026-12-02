@@ -262,29 +262,63 @@ fn names_c_or_cpp_cannot_read_get_a_trailing_underscore() {
     let field = |name: &str| json!({"name": name, "type": "Result"});
     schema["type_registry"]["Streams"] = json!({"kind": {"value_struct": {"c_name": "FtStreams"}}});
     schema["value_structs"] = json!([{
-        "name": "Streams", "c_name": "FtStreams", "fields": [field("stdout"), field("count")]
+        "name": "Streams", "c_name": "FtStreams",
+        "fields": [field("stdout"), field("count"), field("NULL")]
     }]);
-    schema["traits"] = json!([processor(vec![method("default", None, Some(0))], 1)]);
-    let params: Vec<Value> = ["stdin", "new", "linux", "count"]
-        .into_iter()
-        .map(|name| json!({"name": name, "param_kind": "regular", "type": "Result"}))
-        .collect();
-    schema["free_functions"] = json!([{
-        "name": "attach", "ffi_name": "ft_attach", "params": params,
-        "ret": {"return_kind": "void"}
+    schema["traits"] = json!([processor(
+        vec![
+            method("default", None, Some(0)),
+            method("drop", None, Some(1))
+        ],
+        2
+    )]);
+    let params: Vec<Value> = [
+        "stdin", "new", "new_", "linux", "ERROR", "_Bool", "handle", "count",
+    ]
+    .into_iter()
+    .map(|name| json!({"name": name, "param_kind": "regular", "type": "Result"}))
+    .collect();
+    let slice = json!({
+        "name": "items", "param_kind": "slice", "element": {"type": "Result"}, "c_params": [
+            {"name": "items", "c_type": "const FtResult*"},
+            {"name": "items_len", "c_type": "size_t"}
+        ]
+    });
+    let length = json!({"name": "items_len", "param_kind": "regular", "type": "Result"});
+    schema["free_functions"] = json!([
+        {"name": "attach", "ffi_name": "ft_attach", "params": params, "ret": {"return_kind": "void"}},
+        {"name": "fill", "ffi_name": "ft_fill", "params": [slice, length], "ret": {"return_kind": "void"}}
+    ]);
+    // A method's receiver is `handle`, so its own `handle` parameter is renamed.
+    let mut set = method("set", None, None);
+    set["params"] = json!([{"name": "handle", "param_kind": "regular", "type": "Result"}]);
+    schema["exported_types"] = json!([{
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "methods": [set]
     }]);
     let header = header(schema);
+    // A keyword or macro, and a name another one already took, each get `_`.
     assert!(header.contains(
-        "void ft_attach(FtResult stdin_, FtResult new_, FtResult linux_, FtResult count);"
+        "void ft_attach(FtResult stdin_, FtResult new_, FtResult new__, FtResult linux_, \
+         FtResult ERROR_, FtResult _Bool_, FtResult handle, FtResult count);"
     ));
-    assert!(header.contains("    FtResult stdout_;\n    FtResult count;\n"));
+    assert!(header.contains("void ft_processor_set(FtWidget handle, FtResult handle_);"));
+    // A slice's length parameter is generated, and keeps clear of a
+    // parameter spelled the same.
+    assert!(
+        header.contains(
+            "void ft_fill(const FtResult* items, size_t items_len, FtResult items_len_);"
+        )
+    );
+    assert!(header.contains("    FtResult stdout_;\n    FtResult count;\n    FtResult NULL_;\n"));
     assert!(header.contains("    void (*default_)(void* self_data);\n"));
+    assert!(header.contains("    void (*drop_)(void* self_data);\n"));
     #[cfg(unix)]
     {
-        // `<stdio.h>` defines `stdin` and `stdout`; GNU C defines `linux`.
+        // `<stdio.h>` defines `stdin` and `stdout`, GNU C `linux`, and
+        // `<windows.h>` `ERROR`.
         let source = format!("#include <stdio.h>\n{header}");
-        c_compiler(&source, &["-fsyntax-only", "-std=gnu11"]);
-        cpp_compiler(&source, &["-fsyntax-only"]);
+        c_compiler(&source, &["-fsyntax-only", "-std=gnu11", "-DERROR=0"]);
+        cpp_compiler(&source, &["-fsyntax-only", "-DERROR=0"]);
     }
 }
 

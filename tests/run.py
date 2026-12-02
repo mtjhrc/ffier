@@ -95,8 +95,12 @@ def check_header():
     syntax(TARGET / 'ffier_test.h')
     # Every library's schema yields a header, including one without fallible
     # functions or callbacks.
-    cargo('build', '-p', 'ffier-test-submodule-cdylib')
-    for schema, guard in [('ffier-fl.json', 'FFIER_FL_H'), ('ffier-subtest.json', 'FFIER_SUBTEST_H')]:
+    cargo('build', '-p', 'ffier-test-submodule-cdylib', '-p', 'ffier-test-private-import-cdylib')
+    schemas = [('ffier-fl.json', 'FFIER_FL_H'), ('ffier-subtest.json', 'FFIER_SUBTEST_H')]
+    if not WINDOWS:
+        # The private-import test library passes fds, so it builds on Unix only.
+        schemas.append(('ffier-private-import.json', 'FFIER_PRIVATE_IMPORT_H'))
+    for schema, guard in schemas:
         output = schema.replace('.json', '.h')
         header(schema, output, guard, '--fn-typedefs')
         syntax(TARGET / output)
