@@ -184,7 +184,11 @@ def platform_cfg():
     assert {(m['name'], m['trait_definition']['index']) for m in source['methods']} == {
         ('ready', 0), ('ready_is_valid', 1),
     }
+    assert schema['type_registry']['RawHandle']['kind'] == {'primitive': {'c_type': 'HANDLE'}}
     header(str(schema_path), 'platform.h', 'FFIER_PLATFORM_H', '--fn-typedefs')
+    platform_header = (TARGET / 'platform.h').read_text()
+    assert '#include <windows.h>' in platform_header
+    assert 'void * ' not in platform_header and 'void *)' not in platform_header
     syntax(TARGET / 'platform.h')
 
 
