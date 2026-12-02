@@ -39,6 +39,7 @@
 - Accept fixed-size arrays as value-struct fields and as parameters, borrowed
   or owned.
 - Accept lifetime parameters on value structs.
+- The C header marks consumed handles and moved fds.
 
 ### Fixed
 
