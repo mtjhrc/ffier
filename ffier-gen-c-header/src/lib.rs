@@ -16,9 +16,9 @@ mod cfg;
 pub use cfg::UnspecifiedFeatures;
 
 use ffier_schema::{
-    AbiOutParam, AbiReturn, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
-    FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, Return,
-    TraitImpl,
+    AbiOutParam, AbiReturn, Blessing, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
+    FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, RefKind, Return,
+    TraitImpl, TypeRef,
 };
 
 /// Options controlling C header generation.
@@ -768,12 +768,35 @@ fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &
 
 /// Append C parameter strings for a list of schema params.
 /// Uses `c_params` from the schema for Slice types (no guessing).
+/// What happens to a value passed by value, when the callee takes it over: the
+/// C side must not use or release it afterwards, even when the call fails.
+fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
+    if type_ref.ref_kind != RefKind::None {
+        return None;
+    }
+    let entry = lib.type_entry(&type_ref.type_name)?;
+    if entry.kind.is_handle() {
+        Some("consumed, also on failure")
+    } else if matches!(
+        entry.bless,
+        Some(Blessing::OwnedFd) | Some(Blessing::OwnedHandle)
+    ) {
+        Some("ownership moves to the callee, also on failure")
+    } else {
+        None
+    }
+}
+
 fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
     for p in params {
         match &p.param_type {
             ParamType::Regular(type_ref) => {
                 let c_type = lib.c_type_of_ref(type_ref);
-                out.push(format!("{} {}", c_type, p.name));
+                let comment = match ownership_note(type_ref, lib) {
+                    Some(note) => format!(" /* {note} */"),
+                    None => String::new(),
+                };
+                out.push(format!("{} {}{comment}", c_type, p.name));
             }
             ParamType::Slice { c_params, .. } => {
                 for cp in c_params {
@@ -783,7 +806,11 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
             // `T name[N]`: an array declarator, which decays to the same
             // element pointer the bridge's extern signature names.
             ParamType::FixedArray { element } => {
-                out.push(lib.c_param_declarator(element, &p.name));
+                let declarator = lib.c_param_declarator(element, &p.name);
+                match ownership_note(element, lib) {
+                    Some(note) => out.push(format!("{declarator} /* each element: {note} */")),
+                    None => out.push(declarator),
+                }
             }
             ParamType::ImplTrait {
                 trait_name,
@@ -848,9 +875,16 @@ fn build_c_declaration_parts(handle_c_name: &str, m: &Method, lib: &Library) -> 
     match m.receiver {
         Receiver::None => {}
         Receiver::Value if m.ret.replaces_self(&lib.type_registry) => {
-            params.push(format!("{handle_c_name}* handle"));
+            params.push(format!(
+                "{handle_c_name}* handle /* replaced on success, set to NULL on failure */"
+            ));
         }
-        Receiver::Ref | Receiver::Mut | Receiver::Value => {
+        Receiver::Value => {
+            params.push(format!(
+                "{handle_c_name} handle /* consumed, also on failure */"
+            ));
+        }
+        Receiver::Ref | Receiver::Mut => {
             params.push(format!("{handle_c_name} handle"));
         }
     }
