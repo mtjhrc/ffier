@@ -175,37 +175,7 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
 /// Emit fixed-layout value structs, dependencies first so nested structs are
 /// already defined when they're used as inline fields.
 fn emit_value_structs(out: &mut Header, lib: &Library, assumptions: &cfg::Assumptions) {
-    fn visit<'a>(
-        value: &'a ffier_schema::ValueStruct,
-        lib: &'a Library,
-        visiting: &mut std::collections::HashSet<&'a str>,
-        emitted: &mut std::collections::HashSet<&'a str>,
-        ordered: &mut Vec<&'a ffier_schema::ValueStruct>,
-    ) {
-        if emitted.contains(value.name.as_str()) || !visiting.insert(value.name.as_str()) {
-            return;
-        }
-        for field in &value.fields {
-            if lib.is_value_struct(&field.type_ref.type_name)
-                && let Some(dependency) = lib
-                    .value_structs
-                    .iter()
-                    .find(|candidate| candidate.name == field.type_ref.type_name)
-            {
-                visit(dependency, lib, visiting, emitted, ordered);
-            }
-        }
-        visiting.remove(value.name.as_str());
-        emitted.insert(value.name.as_str());
-        ordered.push(value);
-    }
-
-    let mut visiting = std::collections::HashSet::new();
-    let mut emitted = std::collections::HashSet::new();
-    let mut ordered = Vec::new();
-    for value in &lib.value_structs {
-        visit(value, lib, &mut visiting, &mut emitted, &mut ordered);
-    }
+    let ordered = lib.value_structs_in_dependency_order();
     if ordered.is_empty() {
         return;
     }

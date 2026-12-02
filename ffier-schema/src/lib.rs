@@ -1129,6 +1129,38 @@ impl Library {
         panic!("alias chain for `{name}` exceeds {MAX_DEPTH} hops — probable cycle");
     }
 
+    /// The value structs, each after the value structs its fields hold, so
+    /// a declaration in that order names only structs already declared.
+    pub fn value_structs_in_dependency_order(&self) -> Vec<&ValueStruct> {
+        fn visit<'a>(
+            value: &'a ValueStruct,
+            lib: &'a Library,
+            visiting: &mut std::collections::HashSet<&'a str>,
+            ordered: &mut Vec<&'a ValueStruct>,
+        ) {
+            if ordered.iter().any(|done| done.name == value.name)
+                || !visiting.insert(value.name.as_str())
+            {
+                return;
+            }
+            for field in &value.fields {
+                if lib.is_value_struct(&field.type_ref.type_name)
+                    && let Some(dependency) = (lib.value_structs.iter())
+                        .find(|candidate| candidate.name == field.type_ref.type_name)
+                {
+                    visit(dependency, lib, visiting, ordered);
+                }
+            }
+            visiting.remove(value.name.as_str());
+            ordered.push(value);
+        }
+        let mut ordered = Vec::new();
+        for value in &self.value_structs {
+            visit(value, self, &mut Default::default(), &mut ordered);
+        }
+        ordered
+    }
+
     /// True when `name` is a fixed-layout value struct.
     pub fn is_value_struct(&self, name: &str) -> bool {
         self.type_entry(name)
