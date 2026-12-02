@@ -323,6 +323,32 @@ fn names_c_or_cpp_cannot_read_get_a_trailing_underscore() {
 }
 
 #[test]
+fn constants_in_the_guard_macro_namespace_return_errors() {
+    // `CfgFeature::X` would define `FT_CFG_FEATURE_X`, the macro that the
+    // guard of its own `not(feature = "x")` tests.
+    let mut schema = schema();
+    schema["enum_constants"] = json!([{
+        "name": "CfgFeature", "cfg": Cfg::Not(Box::new(Cfg::Feature("x".into()))),
+        "variants": [{"name": "X", "c_name": "FT_CFG_FEATURE_X", "value": 1}]
+    }]);
+    let library: Library = serde_json::from_value(schema).unwrap();
+    let options = Options {
+        unspecified_features: UnspecifiedFeatures::Guard,
+        ..Options::default()
+    };
+    let error = generate(&library, "TEST_H", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_X`"), "{error}");
+
+    // So would a primitives prefix (`FT_CFG_FEATURE_STR(s)`) or a header guard.
+    let mut library: Library = serde_json::from_value(self::schema()).unwrap();
+    let error = generate(&library, "FT_CFG_FEATURE_X", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_X`"), "{error}");
+    library.primitives_prefix = Some("ft_cfg_feature".into());
+    let error = generate(&library, "TEST_H", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_`"), "{error}");
+}
+
+#[test]
 fn invalid_or_colliding_guard_names_return_errors() {
     for (predicates, expected) in [
         (

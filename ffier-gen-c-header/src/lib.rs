@@ -64,7 +64,7 @@ pub struct Options {
 /// or conflicting assumptions.
 pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, String> {
     lib.validate_version()?;
-    cfg::validate_library(lib)?;
+    cfg::validate_library(lib, guard)?;
     let assumptions = cfg::Assumptions::new(&lib.prefix, opts)?;
     let mut out = Header::default();
     let fn_pfx = format!("{}_", lib.prefix);
