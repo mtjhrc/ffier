@@ -432,9 +432,21 @@ fn emit_shared_types(
     // str_free — uses the library prefix, NOT the primitives prefix.
     // Each library has its own allocator so str_free must be library-specific.
     let str_free_fn = format!("{fn_pfx}str_free");
-    out.push_str("/* Free an owned string returned by the library */\n");
+    out.push_str(
+        "/* Free an owned string this library returned. Passing one back into\n \
+         * a function of this library instead hands it over. NULL is a no-op. */\n",
+    );
     write_decl(out, "void", &str_free_fn, &format!("{str_c} s"), opts);
     out.push('\n');
+    if let Some(path_c) = &path_c {
+        let path_free_fn = format!("{fn_pfx}path_free");
+        out.push_str(
+            "/* Free an owned path this library returned. Passing one back into\n \
+             * a function of this library instead hands it over. NULL is a no-op. */\n",
+        );
+        write_decl(out, "void", &path_free_fn, &format!("{path_c} p"), opts);
+        out.push('\n');
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +785,10 @@ fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &
 fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
     if type_ref.ref_kind != RefKind::None {
         return None;
+    }
+    // Freed with this library's allocator, so only one it allocated will do.
+    if type_ref.owned {
+        return Some("one this library returned; consumed, also on failure");
     }
     let entry = lib.type_entry(&type_ref.type_name)?;
     if entry.kind.is_handle() {
