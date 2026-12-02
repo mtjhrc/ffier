@@ -483,7 +483,10 @@ impl ToTokens for MetaErrorField {
 // Enum metadata
 // ---------------------------------------------------------------------------
 
+/// An exported enum, or a `bitflags!` type exported as the same constants.
 pub struct MetaEnum {
+    /// A `bitflags!` type, whose constants keep their UPPER_SNAKE names.
+    pub bitflags: bool,
     pub name: Ident,
     pub bridge_type: TokenStream,
     pub prefix: String,
@@ -503,30 +506,6 @@ impl HasPrefix for MetaEnum {
 pub struct MetaEnumVariant {
     pub name: Ident,
     pub value: u64,
-}
-
-// ---------------------------------------------------------------------------
-// Bitflags metadata
-// ---------------------------------------------------------------------------
-
-/// Bitflags metadata — structurally identical to `MetaEnum` but carries
-/// a distinct `@bitflags_constants` tag so generators can emit `bitflags!`
-/// invocations (Rust) or annotated `#define` groups (C) instead of plain enums.
-pub struct MetaBitflags {
-    pub name: Ident,
-    pub bridge_type: TokenStream,
-    pub prefix: String,
-    /// The underlying integer type (e.g. "u32", "u64").
-    pub repr: String,
-    pub variants: Vec<MetaEnumVariant>,
-    /// `#[cfg(...)]` predicate for the entire bitflags type. `None` = unconditional.
-    pub cfg_predicate: Option<TokenStream>,
-}
-
-impl HasPrefix for MetaBitflags {
-    fn prefix(&self) -> &str {
-        &self.prefix
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,9 +1348,14 @@ impl syn::parse::Parse for MetaEnum {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         input.parse::<Token![@]>()?;
         let tag: Ident = input.parse()?;
-        if tag != "exported_enum" {
-            return Err(syn::Error::new(tag.span(), "expected `exported_enum`"));
-        }
+        let bitflags = match tag.to_string().as_str() {
+            "exported_enum" => false,
+            "exported_bitflags" => true,
+            _ => {
+                let msg = "expected `exported_enum` or `exported_bitflags`";
+                return Err(syn::Error::new(tag.span(), msg));
+            }
+        };
         parse_comma(input)?;
 
         expect_key(input, "name")?;
@@ -1408,63 +1392,7 @@ impl syn::parse::Parse for MetaEnum {
         let cfg_predicate = parse_optional_cfg_predicate(input)?;
 
         Ok(MetaEnum {
-            name,
-            bridge_type,
-            prefix,
-            repr,
-            variants,
-            cfg_predicate,
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Bitflags metadata parsing
-// ---------------------------------------------------------------------------
-
-impl syn::parse::Parse for MetaBitflags {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        input.parse::<Token![@]>()?;
-        let tag: Ident = input.parse()?;
-        if tag != "exported_bitflags" {
-            return Err(syn::Error::new(tag.span(), "expected `exported_bitflags`"));
-        }
-        parse_comma(input)?;
-
-        expect_key(input, "name")?;
-        let name: Ident = input.parse()?;
-        parse_comma(input)?;
-
-        expect_key(input, "bridge_type")?;
-        let bridge_type = parse_parenthesized_tokens(input)?;
-        parse_comma(input)?;
-
-        expect_key(input, "prefix")?;
-        let prefix = parse_string(input)?;
-        parse_comma(input)?;
-
-        expect_key(input, "repr")?;
-        let repr = parse_string(input)?;
-        parse_comma(input)?;
-
-        expect_key(input, "variants")?;
-        let variants = parse_bracketed_list(input, |content| {
-            let inner;
-            syn::braced!(inner in content);
-            expect_key(&inner, "name")?;
-            let name: Ident = inner.parse()?;
-            parse_comma(&inner)?;
-            expect_key(&inner, "value")?;
-            let value: syn::LitInt = inner.parse()?;
-            let value = value.base10_parse::<u64>()?;
-            parse_comma(&inner)?;
-            Ok(MetaEnumVariant { name, value })
-        })?;
-        parse_comma(input)?;
-
-        let cfg_predicate = parse_optional_cfg_predicate(input)?;
-
-        Ok(MetaBitflags {
+            bitflags,
             name,
             bridge_type,
             prefix,
