@@ -97,6 +97,24 @@ mod tests {
         assert!(!init_log(None));
     }
 
+    /// A `wchar_t` path becomes an owned path, freed through the library.
+    #[test]
+    #[cfg(windows)]
+    fn wide_path_becomes_an_owned_path() {
+        init();
+        #[cfg(not(feature = "ffier-strong"))]
+        ffier::require(&[
+            ffier::Symbol::WindowsHandlesPathFromWide,
+            ffier::Symbol::WindowsHandlesPathFree,
+        ])
+        .unwrap();
+        let wide: Vec<u16> = r"C:\Temp\ffier plane".encode_utf16().collect();
+        let path = path_from_wide(&wide);
+        assert_eq!(&*path, std::path::Path::new(r"C:\Temp\ffier plane"));
+        let empty = path_from_wide(&[]);
+        assert_eq!(&*empty, std::path::Path::new(""));
+    }
+
     #[test]
     fn callback_returns_a_handle_borrowed_from_its_owner() {
         init();

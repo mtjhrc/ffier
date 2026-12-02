@@ -772,14 +772,18 @@ mod tests {
         assert!(matches!(err, TestError::InvalidInput()));
     }
 
-    /// Owned strings the library allocated: dropped through the library, or
-    /// passed back to it.
+    /// Owned strings and paths the library allocated: dropped through the
+    /// library, or passed back to it.
     #[test]
-    fn owned_strings_round_trip() {
+    fn owned_strings_and_paths_round_trip() {
         init();
         let longer = str_append(str_owned("plane"), "s");
         assert_eq!(&*longer, "planes");
         assert_eq!(longer.to_string(), "planes");
+
+        let path = path_owned("/dev/dri/card0");
+        assert_eq!(&*path, std::path::Path::new("/dev/dri/card0"));
+        assert_eq!(path_owned_len(path_owned("/tmp")), 4);
     }
 
     /// A code these bindings do not know (a newer library's variant) lands in

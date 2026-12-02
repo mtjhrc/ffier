@@ -270,21 +270,65 @@ impl<Tok> FromC<Tok> for Option<&str> {
 impl<Tok> FfiType<Tok> for Box<str> {
     type CRepr = FfierBytes;
 }
-impl<Tok> IntoC<Tok> for Box<str> {
-    fn into_c(self) -> FfierBytes {
-        let leaked: &mut str = Box::leak(self);
-        FfierBytes {
-            data: leaked.as_mut_ptr() as *const u8,
-            len: leaked.len(),
-        }
+// Owned strings and paths cross as one allocation, a leaked `Box<[u8]>`, which
+// only the library that allocated it may take back: the generated
+// `{prefix}_str_free` / `{prefix}_path_free` do, as does passing the value back
+// into one of that library's functions.
+
+/// Hand an owned byte allocation to C.
+fn leak_bytes(bytes: Box<[u8]>) -> FfierBytes {
+    let len = bytes.len();
+    FfierBytes {
+        data: Box::into_raw(bytes) as *const u8,
+        len,
     }
 }
+
+/// Take back an allocation [`leak_bytes`] handed out.
+///
+/// # Safety
+/// `repr` must come from [`leak_bytes`] in this library, and not have been
+/// taken back before.
+unsafe fn reclaim_bytes(repr: FfierBytes) -> Box<[u8]> {
+    assert!(
+        !repr.data.is_null(),
+        "ffier: an owned string or path must not be null"
+    );
+    unsafe {
+        Box::from_raw(core::ptr::slice_from_raw_parts_mut(
+            repr.data as *mut u8,
+            repr.len,
+        ))
+    }
+}
+
+/// Free an owned string or path this library handed to C. Null is a no-op.
+///
+/// Generated `{prefix}_str_free` / `{prefix}_path_free` call this; it is not
+/// part of the hand-written API.
+///
+/// # Safety
+/// As for taking the value back: `repr` must be null or an owned string or
+/// path this library returned and nothing has freed or passed back since.
+#[doc(hidden)]
+pub unsafe fn ffier_free_bytes(repr: FfierBytes) {
+    if !repr.data.is_null() {
+        drop(unsafe { reclaim_bytes(repr) });
+    }
+}
+
+impl<Tok> IntoC<Tok> for Box<str> {
+    fn into_c(self) -> FfierBytes {
+        leak_bytes(self.into_boxed_bytes())
+    }
+}
+/// The string must have been returned by this library: it is freed with this
+/// library's allocator.
 impl<Tok> FromC<Tok> for Box<str> {
     unsafe fn from_c(repr: FfierBytes) -> Self {
-        unsafe {
-            let slice = core::slice::from_raw_parts_mut(repr.data as *mut u8, repr.len);
-            Box::from_raw(core::str::from_utf8_unchecked_mut(slice))
-        }
+        // SAFETY: the caller passes back a string this library leaked, which
+        // was valid UTF-8 then.
+        unsafe { std::str::from_boxed_utf8_unchecked(reclaim_bytes(repr)) }
     }
 }
 impl<Tok> FfiBorrow<Tok> for Box<str> {
@@ -597,6 +641,28 @@ where
     raw.map(|repr| unsafe { T::from_c(repr) })
 }
 
+/// An owned path crosses as its encoded `OsStr` bytes in their own allocation.
+impl<Tok> FfiType<Tok> for Box<Path> {
+    type CRepr = FfierBytes;
+}
+impl<Tok> IntoC<Tok> for Box<Path> {
+    fn into_c(self) -> FfierBytes {
+        let bytes = self.into_path_buf().into_os_string().into_encoded_bytes();
+        leak_bytes(bytes.into_boxed_slice())
+    }
+}
+/// The path must have been returned by this library: it is freed with this
+/// library's allocator.
+impl<Tok> FromC<Tok> for Box<Path> {
+    unsafe fn from_c(repr: FfierBytes) -> Self {
+        let bytes = unsafe { reclaim_bytes(repr) }.into_vec();
+        // SAFETY: the bytes are `into_encoded_bytes` output from this library,
+        // so the same Rust version and target.
+        let os = unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(bytes) };
+        std::path::PathBuf::from(os).into_boxed_path()
+    }
+}
+
 /// OS paths reuse the byte representation of the platform `OsStr`.
 impl<Tok> FfiType<Tok> for &Path {
     type CRepr = FfierBytes;
@@ -785,6 +851,23 @@ mod bytes_tests {
     use super::*;
 
     struct Tok;
+
+    #[test]
+    fn owned_strings_and_paths_round_trip_through_one_allocation() {
+        let text: Box<str> = "plane".into();
+        let back: Box<str> =
+            unsafe { <Box<str> as FromC<Tok>>::from_c(IntoC::<Tok>::into_c(text)) };
+        assert_eq!(&*back, "plane");
+
+        let path: Box<Path> = Path::new("/dev/dri/card0").into();
+        let repr = IntoC::<Tok>::into_c(path);
+        let back: Box<Path> = unsafe { <Box<Path> as FromC<Tok>>::from_c(repr) };
+        assert_eq!(&*back, Path::new("/dev/dri/card0"));
+
+        let empty: Box<str> = "".into();
+        unsafe { ffier_free_bytes(IntoC::<Tok>::into_c(empty)) };
+        unsafe { ffier_free_bytes(FfierBytes::EMPTY) };
+    }
 
     /// C may pass `{NULL, 0}` (what `PREFIX_STR(NULL)` builds) for an empty
     /// string; it must not reach `from_raw_parts` with a null pointer.
