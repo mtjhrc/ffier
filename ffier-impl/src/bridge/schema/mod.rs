@@ -406,7 +406,7 @@ fn build_schema(
         "RawHandle",
         ffier_schema::TypeEntry {
             kind: ffier_schema::TypeKind::Primitive {
-                c_type: "void *".to_string(),
+                c_type: "HANDLE".to_string(),
             },
             type_tag: None,
             bless: Some(ffier_schema::Blessing::RawHandle),
