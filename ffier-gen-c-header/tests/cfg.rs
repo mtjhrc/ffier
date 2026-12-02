@@ -497,8 +497,11 @@ fn platform_assumptions_resolve_exact_os_and_keep_unknown_unix_status() {
         },
     )
     .unwrap();
-    assert!(output.contains("#if defined(_WIN32)\nvoid ft_windows(void);\n#endif"));
-    assert!(output.contains("#if defined(_WIN32)\nvoid ft_windows_os(void);\n#endif"));
+    // Consecutive declarations under the same guard share one block.
+    assert!(output.contains(
+        "#if defined(_WIN32)\nvoid ft_windows(void);\n\nvoid ft_windows_os(void);\n#endif"
+    ));
+    assert_eq!(output.matches("#if defined(_WIN32)").count(), 1);
     assert!(!output.contains("ft_unix("));
 }
 
