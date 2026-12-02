@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 
 use crate::meta::{
     ArrayAccess, MetaMethod, MetaParamKind, MetaReturn, MetaTypePair, erase_lifetimes,
@@ -39,15 +39,14 @@ pub(crate) fn token_for(tp: &MetaTypePair, local_token: &TokenStream) -> TokenSt
 /// A borrowed foreign wrapper, resolved in the bridge's scope.
 pub(crate) fn foreign_reference(tp: &MetaTypePair) -> Option<syn::TypeReference> {
     tp.foreign_crate.as_ref()?;
-    let ty = syn::parse2(tp.bridge_type.clone()).ok()?;
-    match unwrap_invisible_group(&ty) {
+    match unwrap_invisible_group(&tp.bridge_type) {
         syn::Type::Reference(reference) => Some(reference.clone()),
         _ => None,
     }
 }
 
 /// Require exact type identity, including invariance in any embedded lifetimes.
-pub(crate) fn assert_same_type(actual: &TokenStream, expected: &TokenStream) -> TokenStream {
+pub(crate) fn assert_same_type(actual: &impl ToTokens, expected: &impl ToTokens) -> TokenStream {
     quote! {
         let _: ::core::marker::PhantomData<fn(#expected) -> #expected> =
             ::core::marker::PhantomData::<fn(#actual) -> #actual>;
@@ -92,7 +91,7 @@ fn assert_foreign_type(tp: &MetaTypePair, local_token: &TokenStream) -> Option<T
             let elem = reference.elem;
             quote! { #elem }
         }
-        None => tp.bridge_type.clone(),
+        None => tp.bridge_type.to_token_stream(),
     };
     let identity = foreign_wrapper_type(tp, foreign_crate).map(|ty| assert_same_type(&target, &ty));
     let msg = format!("foreign c_name mismatch for `{target}`: expected \"{c_name}\"");
@@ -107,7 +106,7 @@ fn assert_foreign_type(tp: &MetaTypePair, local_token: &TokenStream) -> Option<T
 
 /// The schema names the wrapper by its last path segment in the annotated crate.
 fn foreign_wrapper_type(tp: &MetaTypePair, foreign_crate: &TokenStream) -> Option<TokenStream> {
-    let ty = erase_lifetimes(&syn::parse2(tp.rust_type.clone()).ok()?);
+    let ty = erase_lifetimes(&tp.rust_type);
     let ty = match unwrap_invisible_group(&ty) {
         syn::Type::Reference(reference) => unwrap_invisible_group(&reference.elem),
         ty => ty,
@@ -120,7 +119,7 @@ fn foreign_wrapper_type(tp: &MetaTypePair, foreign_crate: &TokenStream) -> Optio
 }
 
 /// `<T as FfiType<Tok>>::CRepr` for a bridge type.
-pub(crate) fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
+pub(crate) fn c_repr(ty: &impl ToTokens, tok: &TokenStream) -> TokenStream {
     quote! { <#ty as ffier::FfiType<#tok>>::CRepr }
 }
 
