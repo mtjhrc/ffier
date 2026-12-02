@@ -714,12 +714,7 @@ fn emit_free_functions(
             let mut params: Vec<String> = Vec::new();
             let ret_type = push_params_and_return(&f.params, &f.ret, lib, &mut params);
 
-            let params_str = if params.is_empty() {
-                "void".to_string()
-            } else {
-                params.join(", ")
-            };
-            write_decl(out, &ret_type, &f.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, &f.ffi_name, &params.join(", "), opts);
         });
     }
 }
@@ -936,6 +931,12 @@ fn build_dispatch_declaration_parts(
 /// Write a C function declaration, optionally a `_fn` function-pointer
 /// typedef, and the blank line separating it from the next declaration.
 fn write_decl(out: &mut Header, ret_type: &str, fn_name: &str, params_str: &str, opts: &Options) {
+    // Before C23, `()` declares no prototype: the function would accept any arguments.
+    let params_str = if params_str.is_empty() {
+        "void"
+    } else {
+        params_str
+    };
     out.push_str(&format!("{ret_type} {fn_name}({params_str});\n"));
     if opts.fn_typedefs {
         out.push_str(&format!(
