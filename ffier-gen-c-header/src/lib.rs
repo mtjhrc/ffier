@@ -13,6 +13,7 @@
 
 mod cfg;
 
+use cfg::Header;
 pub use cfg::UnspecifiedFeatures;
 
 use ffier_schema::{
@@ -63,7 +64,7 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     lib.validate_version()?;
     cfg::validate_library(lib)?;
     let assumptions = cfg::Assumptions::new(&lib.prefix, opts)?;
-    let mut out = String::new();
+    let mut out = Header::default();
     let fn_pfx = format!("{}_", lib.prefix);
 
     // Header guard + includes
@@ -160,12 +161,12 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
 
     out.push('\n');
     out.push_str(&format!("#endif /* {guard} */\n"));
-    Ok(out)
+    Ok(out.finish())
 }
 
 /// Emit fixed-layout value structs, dependencies first so nested structs are
 /// already defined when they're used as inline fields.
-fn emit_value_structs(out: &mut String, lib: &Library, assumptions: &cfg::Assumptions) {
+fn emit_value_structs(out: &mut Header, lib: &Library, assumptions: &cfg::Assumptions) {
     fn visit<'a>(
         value: &'a ffier_schema::ValueStruct,
         lib: &'a Library,
@@ -241,7 +242,7 @@ pub fn generate_from_file(
 /// multiple headers share the same `primitives_prefix`, whichever is
 /// included first defines the types.
 fn emit_shared_types(
-    out: &mut String,
+    out: &mut Header,
     prim_upper_pfx: &str,
     fn_pfx: &str,
     lib: &Library,
@@ -453,7 +454,7 @@ fn emit_shared_types(
 // Enum constants
 // ---------------------------------------------------------------------------
 
-fn emit_enum_section(out: &mut String, en: &EnumType) {
+fn emit_enum_section(out: &mut Header, en: &EnumType) {
     emit_section_header(out, &en.name);
     for v in &en.variants {
         out.push_str(&format!("#define {} {}\n", v.c_name, v.value));
@@ -464,7 +465,7 @@ fn emit_enum_section(out: &mut String, en: &EnumType) {
 // Error code constants
 // ---------------------------------------------------------------------------
 
-fn emit_error_section(out: &mut String, err: &ErrorType, lib: &Library) {
+fn emit_error_section(out: &mut Header, err: &ErrorType, lib: &Library) {
     emit_section_header(out, &err.name);
     let type_tag = lib.type_registry[&err.name]
         .type_tag
@@ -481,7 +482,7 @@ fn emit_error_section(out: &mut String, err: &ErrorType, lib: &Library) {
 // Trait typedefs with implementor lists
 // ---------------------------------------------------------------------------
 
-fn emit_trait_typedefs(out: &mut String, lib: &Library) {
+fn emit_trait_typedefs(out: &mut Header, lib: &Library) {
     // Build a map: trait_name → vec of implementor C names
     let mut trait_implementors: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
@@ -521,7 +522,7 @@ fn emit_trait_typedefs(out: &mut String, lib: &Library) {
 // ---------------------------------------------------------------------------
 
 fn emit_vtable_section(
-    out: &mut String,
+    out: &mut Header,
     tr: &ImplementableTrait,
     lib: &Library,
     assumptions: &cfg::Assumptions,
@@ -609,7 +610,7 @@ fn emit_vtable_section(
 // ---------------------------------------------------------------------------
 
 fn emit_type_section(
-    out: &mut String,
+    out: &mut Header,
     ty: &ExportedType,
     lib: &Library,
     opts: &Options,
@@ -642,7 +643,7 @@ fn emit_type_section(
 // ---------------------------------------------------------------------------
 
 fn emit_trait_impl_section(
-    out: &mut String,
+    out: &mut Header,
     ti: &TraitImpl,
     lib: &Library,
     opts: &Options,
@@ -664,7 +665,7 @@ fn emit_trait_impl_section(
 // ---------------------------------------------------------------------------
 
 fn emit_dispatch_section(
-    out: &mut String,
+    out: &mut Header,
     tr: &ImplementableTrait,
     lib: &Library,
     opts: &Options,
@@ -698,7 +699,7 @@ fn emit_dispatch_section(
 // ---------------------------------------------------------------------------
 
 fn emit_free_functions(
-    out: &mut String,
+    out: &mut Header,
     functions: &[FreeFunction],
     lib: &Library,
     opts: &Options,
@@ -727,7 +728,7 @@ fn emit_free_functions(
 // Utility functions
 // ---------------------------------------------------------------------------
 
-fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &Options) {
+fn emit_utility_functions(out: &mut Header, fn_pfx: &str, lib: &Library, opts: &Options) {
     let result_c = blessed_c_type(lib, ffier_schema::Blessing::Result);
     if !lib.errors.is_empty() {
         out.push_str("/* Create an owned fieldless error; returns NULL for payload variants or unknown codes.\n");
@@ -756,6 +757,9 @@ fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &
     let result_name_cstr_fn = format!("{fn_pfx}result_name_cstr");
     out.push_str("/* Raw variant name, independent of the static message or native Display. */\n");
     write_decl(out, &str_c, &result_name_fn, &format!("{result_c} r"), opts);
+    out.push_str(
+        "/* The same name as a NUL-terminated string, valid while the library is loaded. */\n",
+    );
     write_decl(
         out,
         "const char*",
@@ -929,14 +933,16 @@ fn build_dispatch_declaration_parts(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Write a C function declaration, and optionally a `_fn` function-pointer typedef.
-fn write_decl(out: &mut String, ret_type: &str, fn_name: &str, params_str: &str, opts: &Options) {
+/// Write a C function declaration, optionally a `_fn` function-pointer
+/// typedef, and the blank line separating it from the next declaration.
+fn write_decl(out: &mut Header, ret_type: &str, fn_name: &str, params_str: &str, opts: &Options) {
     out.push_str(&format!("{ret_type} {fn_name}({params_str});\n"));
     if opts.fn_typedefs {
         out.push_str(&format!(
             "typedef {ret_type} (*{fn_name}_fn)({params_str});\n"
         ));
     }
+    out.push('\n');
 }
 
 /// Append a function's C params and return out-params to `out` (after any
@@ -979,13 +985,13 @@ fn format_return_and_out_params(ret: &Return, lib: &Library) -> (String, Vec<Str
     (ret_type, out_params)
 }
 
-fn emit_section_header(out: &mut String, name: &str) {
-    let dashes = "-".repeat(72usize.saturating_sub(6 + name.len()));
-    out.push_str(&format!("\n/* {name} {dashes} */\n\n"));
+fn emit_section_header(out: &mut Header, name: &str) {
+    let rule = "=".repeat(72);
+    out.push_str(&format!("\n/* {rule}\n * {name}\n * {rule} */\n\n"));
 }
 
 /// Include return contracts that the C signature cannot express.
-fn emit_doc_comment(out: &mut String, doc: &[String], ret: &Return, indent: &str) {
+fn emit_doc_comment(out: &mut Header, doc: &[String], ret: &Return, indent: &str) {
     let contract = match ret {
         Return::Never => Some(" Never returns."),
         Return::ResultNeverOk { .. } => Some(" Never returns unless an error has occurred."),
@@ -1008,7 +1014,7 @@ fn emit_doc_comment(out: &mut String, doc: &[String], ret: &Return, indent: &str
 }
 
 /// The result contract of a fallible callback slot.
-fn emit_callback_error_contract(out: &mut String, ret: &Return, lib: &Library) {
+fn emit_callback_error_contract(out: &mut Header, ret: &Return, lib: &Library) {
     let error_lines = |err_type: &str| {
         let err = lib.c_type_of(err_type);
         [
