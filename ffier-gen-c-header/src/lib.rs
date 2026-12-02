@@ -83,6 +83,8 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     // TODO: avoid defining names without a library prefix.
     out.push_str("#define ssize_t intptr_t\n#endif\n");
     out.push('\n');
+    // C++ callers see the declarations with C linkage.
+    out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
     // Handle typedefs — error types first.
     for err in &lib.errors {
@@ -163,7 +165,7 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     // Utility functions
     emit_utility_functions(&mut out, &fn_pfx, lib, opts);
 
-    out.push('\n');
+    out.push_str("\n#ifdef __cplusplus\n}\n#endif\n\n");
     out.push_str(&format!("#endif /* {guard} */\n"));
     Ok(out.finish())
 }
