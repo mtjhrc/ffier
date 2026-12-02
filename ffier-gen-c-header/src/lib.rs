@@ -214,7 +214,7 @@ fn emit_value_structs(out: &mut Header, lib: &Library, assumptions: &cfg::Assump
             for field in &value.fields {
                 out.push_str(&format!(
                     "    {};\n",
-                    lib.c_field_declarator(&field.type_ref, &field.name)
+                    lib.c_field_declarator(&field.type_ref, &c_ident(&field.name))
                 ));
             }
             out.push_str(&format!("}} {};\n\n", value.c_name));
@@ -579,7 +579,10 @@ fn emit_vtable_section(
                     let params_str = params.join(", ");
                     emit_doc_comment(out, &[], &m.ret, "    ");
                     emit_callback_error_contract(out, &m.ret, lib);
-                    out.push_str(&format!("    {ret_type} (*{})({params_str});\n", m.name));
+                    out.push_str(&format!(
+                        "    {ret_type} (*{})({params_str});\n",
+                        c_ident(&m.name)
+                    ));
                 });
             }
             // Keep the slot filled wherever no variant applies, so later slots
@@ -808,6 +811,36 @@ fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
     }
 }
 
+/// A Rust name as a C identifier. A name that a C or C++ compiler would not
+/// read as an identifier gets a trailing `_` (`stdin` becomes `stdin_`): a
+/// keyword of either language, or an object-like macro that a standard
+/// header, `<windows.h>` or a GNU dialect defines.
+fn c_ident(name: &str) -> String {
+    const RESERVED: &str = concat!(
+        // Keywords of C (to C23) and C++ (to C++20).
+        "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t ",
+        "char32_t char8_t class co_await co_return co_yield compl concept const const_cast ",
+        "consteval constexpr constinit continue decltype default delete do double ",
+        "dynamic_cast else enum explicit export extern false float for friend goto if inline ",
+        "int long mutable namespace new noexcept not not_eq nullptr operator or or_eq private ",
+        "protected public register reinterpret_cast requires restrict return short signed ",
+        "sizeof static static_assert static_cast struct switch template this thread_local ",
+        "throw true try typedef typeid typename typeof typeof_unqual union unsigned using ",
+        "virtual void volatile wchar_t while xor xor_eq ",
+        // Macros of <stdio.h>, <errno.h>, <complex.h> and <stdnoreturn.h>.
+        "complex errno imaginary noreturn stderr stdin stdout ",
+        // Macros of <windows.h>.
+        "far hyper interface near pascal small ",
+        // Predefined by GNU C dialects.
+        "i386 linux unix",
+    );
+    if RESERVED.split_whitespace().any(|reserved| reserved == name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
+}
+
 fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
     for p in params {
         match &p.param_type {
@@ -817,17 +850,17 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                     Some(note) => format!(" /* {note} */"),
                     None => String::new(),
                 };
-                out.push(format!("{} {}{comment}", c_type, p.name));
+                out.push(format!("{} {}{comment}", c_type, c_ident(&p.name)));
             }
             ParamType::Slice { c_params, .. } => {
                 for cp in c_params {
-                    out.push(format!("{} {}", cp.c_type, cp.name));
+                    out.push(format!("{} {}", cp.c_type, c_ident(&cp.name)));
                 }
             }
             // `T name[N]`: an array declarator, which decays to the same
             // element pointer the bridge's extern signature names.
             ParamType::FixedArray { element } => {
-                let declarator = lib.c_param_declarator(element, &p.name);
+                let declarator = lib.c_param_declarator(element, &c_ident(&p.name));
                 match ownership_note(element, lib) {
                     Some(note) => out.push(format!("{declarator} /* each element: {note} */")),
                     None => out.push(declarator),
@@ -875,7 +908,7 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                 out.push(format!(
                     "{} {} /* {} */",
                     c_type,
-                    p.name,
+                    c_ident(&p.name),
                     requirements.join("; ")
                 ));
             }

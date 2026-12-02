@@ -257,6 +257,38 @@ fn cpp_callers_see_the_declarations_with_c_linkage() {
 }
 
 #[test]
+fn names_c_or_cpp_cannot_read_get_a_trailing_underscore() {
+    let mut schema = schema();
+    let field = |name: &str| json!({"name": name, "type": "Result"});
+    schema["type_registry"]["Streams"] = json!({"kind": {"value_struct": {"c_name": "FtStreams"}}});
+    schema["value_structs"] = json!([{
+        "name": "Streams", "c_name": "FtStreams", "fields": [field("stdout"), field("count")]
+    }]);
+    schema["traits"] = json!([processor(vec![method("default", None, Some(0))], 1)]);
+    let params: Vec<Value> = ["stdin", "new", "linux", "count"]
+        .into_iter()
+        .map(|name| json!({"name": name, "param_kind": "regular", "type": "Result"}))
+        .collect();
+    schema["free_functions"] = json!([{
+        "name": "attach", "ffi_name": "ft_attach", "params": params,
+        "ret": {"return_kind": "void"}
+    }]);
+    let header = header(schema);
+    assert!(header.contains(
+        "void ft_attach(FtResult stdin_, FtResult new_, FtResult linux_, FtResult count);"
+    ));
+    assert!(header.contains("    FtResult stdout_;\n    FtResult count;\n"));
+    assert!(header.contains("    void (*default_)(void* self_data);\n"));
+    #[cfg(unix)]
+    {
+        // `<stdio.h>` defines `stdin` and `stdout`; GNU C defines `linux`.
+        let source = format!("#include <stdio.h>\n{header}");
+        c_compiler(&source, &["-fsyntax-only", "-std=gnu11"]);
+        cpp_compiler(&source, &["-fsyntax-only"]);
+    }
+}
+
+#[test]
 fn invalid_or_colliding_guard_names_return_errors() {
     for (predicates, expected) in [
         (
@@ -767,12 +799,23 @@ fn conflicting_or_unsupported_assumptions_return_errors() {
 
 #[cfg(unix)]
 fn c_compiler(source: &str, arguments: &[&str]) -> String {
+    compiler(["cc", "-std=c11", "-x", "c"], source, arguments)
+}
+
+#[cfg(unix)]
+fn cpp_compiler(source: &str, arguments: &[&str]) -> String {
+    compiler(["c++", "-std=c++17", "-x", "c++"], source, arguments)
+}
+
+#[cfg(unix)]
+fn compiler([command, standard @ ..]: [&str; 4], source: &str, arguments: &[&str]) -> String {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
-    let mut child = Command::new("cc")
-        .args(["-std=c11", "-Werror", "-x", "c", "-"])
+    let mut child = Command::new(command)
+        .args(standard)
+        .args(["-Werror", "-"])
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
