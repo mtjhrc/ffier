@@ -55,6 +55,9 @@
 
 ### Fixed
 
+- A library without fallible functions or callbacks gets a C header: the schema
+  pruned the result, string and vtable handle types that every library's
+  utility functions name, and the generator panicked.
 - The C header declares a parameterless function `(void)`; before C23, `()`
   declared no prototype, so a call with arguments compiled.
 - The C header appends `_` to a parameter, field or callback slot name that C

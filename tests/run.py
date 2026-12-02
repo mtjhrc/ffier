@@ -93,6 +93,13 @@ def syntax(source):
 def check_header():
     header()
     syntax(TARGET / 'ffier_test.h')
+    # Every library's schema yields a header, including one without fallible
+    # functions or callbacks.
+    cargo('build', '-p', 'ffier-test-submodule-cdylib')
+    for schema, guard in [('ffier-fl.json', 'FFIER_FL_H'), ('ffier-subtest.json', 'FFIER_SUBTEST_H')]:
+        output = schema.replace('.json', '.h')
+        header(schema, output, guard, '--fn-typedefs')
+        syntax(TARGET / output)
 
 
 def c():
