@@ -7,8 +7,8 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData, MetaExportable,
-    MetaMethod, MetaParamKind, MetaReturn, MetaValueField, MetaValueStruct, peek_meta_tag,
+    MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData, MetaExportable, MetaMethod,
+    MetaParamKind, MetaReturn, MetaValueField, MetaValueStruct, peek_meta_tag,
 };
 use crate::types::PRIMITIVES;
 
@@ -36,12 +36,8 @@ impl TypeChecks {
                     let meta: MetaError = syn::parse2(item.clone())?;
                     (meta.name, meta.path)
                 }
-                "exported_enum" => {
+                "exported_enum" | "exported_bitflags" => {
                     let meta: MetaEnum = syn::parse2(item.clone())?;
-                    (meta.name, meta.bridge_type)
-                }
-                "exported_bitflags" => {
-                    let meta: MetaBitflags = syn::parse2(item.clone())?;
                     (meta.name, meta.bridge_type)
                 }
                 "exported_value" => {

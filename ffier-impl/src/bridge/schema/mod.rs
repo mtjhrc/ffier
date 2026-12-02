@@ -8,8 +8,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use syn::spanned::Spanned;
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable,
-    MetaParamKind, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
+    MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable, MetaParamKind,
+    MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
 };
 
 mod checks;
@@ -18,8 +18,8 @@ mod types;
 
 pub(super) use checks::TypeChecks;
 use convert::{
-    convert_bitflags, convert_enum, convert_error, convert_exportable, convert_free_fn,
-    convert_implementable, convert_trait_impl, convert_value_struct,
+    convert_enum, convert_error, convert_exportable, convert_free_fn, convert_implementable,
+    convert_trait_impl, convert_value_struct,
 };
 use types::CTypeResolver;
 
@@ -213,7 +213,7 @@ fn build_schema(
         .collect::<syn::Result<_>>()?;
     let bitflags_parsed: Vec<_> = bitflags_constants
         .iter()
-        .map(|item| syn::parse2::<MetaBitflags>(item.clone()))
+        .map(|item| syn::parse2::<MetaEnum>(item.clone()))
         .collect::<syn::Result<_>>()?;
     let free_fns_parsed: Vec<_> = free_fns
         .iter()
@@ -554,7 +554,7 @@ fn build_schema(
         .collect();
     let bitflags_constants: Vec<_> = bitflags_parsed
         .iter()
-        .map(|bf| convert_bitflags(bf, &resolver))
+        .map(|bf| convert_enum(bf, &resolver))
         .collect();
     let value_structs: Vec<_> = value_structs_parsed
         .iter()
