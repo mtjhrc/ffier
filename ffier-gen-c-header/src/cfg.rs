@@ -193,7 +193,7 @@ fn contradict(a: &Cfg, b: &Cfg) -> bool {
     }
 }
 
-pub fn validate_library(lib: &Library) -> Result<(), String> {
+pub fn validate_library(lib: &Library, guard: &str) -> Result<(), String> {
     fn predicate(
         cfg: &Cfg,
         prefix: &str,
@@ -258,6 +258,41 @@ pub fn validate_library(lib: &Library) -> Result<(), String> {
     let mut guards = HashMap::new();
     for cfg in predicates {
         predicate(cfg, &lib.prefix, &mut guards)?;
+    }
+    // Guards test `{PREFIX}_CFG_*` macros, which consumers define, so the
+    // header defines none of them itself: no constant, no macro of the
+    // primitives prefix (`{PRIMITIVES}_STR` and the like) and not its guard.
+    let reserved = format!("{}_CFG_", lib.prefix.to_ascii_uppercase());
+    let header_macros = [
+        format!("{}_", lib.primitives_prefix().to_ascii_uppercase()),
+        guard.to_string(),
+    ];
+    let constants = (header_macros.iter())
+        .chain(
+            lib.enum_constants
+                .iter()
+                .flat_map(|en| &en.variants)
+                .map(|v| &v.c_name),
+        )
+        .chain(
+            lib.bitflags_constants
+                .iter()
+                .flat_map(|en| &en.variants)
+                .map(|v| &v.c_name),
+        )
+        .chain(
+            lib.errors
+                .iter()
+                .flat_map(|err| err.variants.iter().map(|v| &v.c_name)),
+        )
+        .chain(lib.traits.iter().map(|tr| &tr.type_tag_constant));
+    for name in constants {
+        if name.starts_with(&reserved) {
+            return Err(format!(
+                "`{name}` is in the `{reserved}*` macro namespace of the header's cfg guards; \
+                 rename the constant, primitives prefix or header guard it comes from"
+            ));
+        }
     }
     Ok(())
 }
