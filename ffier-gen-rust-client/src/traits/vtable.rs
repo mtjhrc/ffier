@@ -82,7 +82,7 @@ pub(super) fn emit_vtable_constructor(out: &mut String, tr: &ImplementableTrait,
     let vtable_name = &tr.vtable_struct_name;
     let num_slots = u16::try_from(tr.num_slots).expect("num_slots exceeds u16::MAX");
 
-    writeln!(out, "        &{vtable_name} {{").unwrap();
+    writeln!(out, "        &ffi::{vtable_name} {{").unwrap();
     writeln!(out, "            _num_slots: {num_slots},").unwrap();
     writeln!(out, "            _reserved1: 0,").unwrap();
     writeln!(out, "            _reserved2: 0,").unwrap();

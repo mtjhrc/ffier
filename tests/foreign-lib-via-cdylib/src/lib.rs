@@ -17,9 +17,9 @@ mod tests {
     #[test]
     #[should_panic(expected = "unknown ForeignError error code 999")]
     fn unknown_error_code_panics_without_opt_in() {
-        let tag = ffier::compose_tag(2, 1);
+        let tag = ::ffier::compose_tag(2, 1);
         unsafe {
-            ForeignError::from_ffi(ffier::ffier_result(tag, 999), core::ptr::null_mut());
+            ForeignError::from_ffi(::ffier::ffier_result(tag, 999), core::ptr::null_mut());
         }
     }
 }
@@ -30,7 +30,7 @@ pub fn init_for_tests() {
     {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| unsafe {
-            ffi::set_library_handle(Some(load_test_dll("ffier_test_foreign_lib"))).unwrap();
+            ffier::set_library_handle(Some(load_test_dll("ffier_test_foreign_lib"))).unwrap();
         });
     }
 }

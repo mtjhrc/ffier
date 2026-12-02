@@ -6,12 +6,12 @@
 use std::io::Write;
 use std::os::fd::OwnedFd;
 
-use ffier_test_lib_via_cdylib::{Widget, ffi};
+use ffier_test_lib_via_cdylib::{Widget, ffier};
 
 #[test]
 fn an_unloaded_symbol_leaves_owned_arguments_with_the_caller() {
-    ffi::set_load_policy(ffi::LoadPolicy::Explicit).unwrap();
-    ffi::require(&[ffi::Symbol::FtWidgetNew, ffi::Symbol::FtWidgetDestroy]).unwrap();
+    ffier::set_load_policy(ffier::LoadPolicy::Explicit).unwrap();
+    ffier::require(&[ffier::Symbol::FtWidgetNew, ffier::Symbol::FtWidgetDestroy]).unwrap();
     let widget = Widget::new();
 
     let (reader, mut writer) = std::io::pipe().unwrap();

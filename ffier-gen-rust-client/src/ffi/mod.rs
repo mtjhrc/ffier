@@ -13,6 +13,13 @@ mod loading;
 use dynlookup::emit_dynlookup_shim;
 pub(crate) use loading::emit_symbol_api;
 
+/// Raw declarations and their matching loader entries.
+#[derive(Default)]
+pub(crate) struct RawBindings {
+    pub(crate) declarations: String,
+    pub(crate) symbols: Vec<SymbolInfo>,
+}
+
 /// A single extern "C" function declaration to emit.
 pub(crate) struct ExternFn {
     /// Function name (e.g. `"ft_widget_new"`).
@@ -97,21 +104,21 @@ pub(crate) fn extern_fn_from_free(f: &FreeFunction, lib: &Library) -> ExternFn {
 
 /// Emit complementary `ffier-strong` declarations and dynlookup shims with shared names.
 pub(crate) fn emit_extern_fns(
-    out: &mut String,
+    raw: &mut RawBindings,
     fns: &[ExternFn],
     cfg: Option<&ffier_schema::Cfg>,
-    symbols: &mut Vec<SymbolInfo>,
 ) {
     if fns.is_empty() {
         return;
     }
+    let out = &mut raw.declarations;
     writeln!(out, "#[cfg(feature = \"ffier-strong\")]").unwrap();
     if let Some(pred) = cfg {
         writeln!(out, "#[cfg({pred})]").unwrap();
     }
     writeln!(out, "unsafe extern \"C\" {{").unwrap();
     for f in fns {
-        let vis = if f.public { "pub " } else { "" };
+        let vis = if f.public { "pub " } else { "pub(super) " };
         let params_str = f.params.join(", ");
         if let Some(cfg) = &f.cfg {
             writeln!(out, "    #[cfg({cfg})]").unwrap();
@@ -127,8 +134,8 @@ pub(crate) fn emit_extern_fns(
         writeln!(out, "#[cfg(feature = \"ffier-strong\")]").unwrap();
         writeln!(out, "#[allow(non_snake_case, dead_code)]").unwrap();
         writeln!(out, "#[inline(always)]").unwrap();
-        writeln!(out, "fn {}__resolve() {{}}", f.name).unwrap();
-        emit_dynlookup_shim(out, f, effective_cfg.as_ref(), symbols);
+        writeln!(out, "pub(super) fn {}__resolve() {{}}", f.name).unwrap();
+        emit_dynlookup_shim(out, f, effective_cfg.as_ref(), &mut raw.symbols);
     }
 }
 

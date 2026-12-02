@@ -15,7 +15,9 @@
   `Return::replaces_self`.
 - The conversion traits live in `ffier`; `library_definition!` no longer
   defines them at the crate root.
-- Generated Rust clients take and return owned strings as `ffi::OwnedStr`,
+- Generated Rust clients expose raw symbols and vtable layouts under `ffi`.
+  Symbol loading and configuration move to the generated `ffier` module.
+- Generated Rust clients take and return owned strings as `ffier::OwnedStr`,
   freed through the library, instead of `Box<str>`.
 - Exported enums and bitflags defined in a submodule of another crate need
   `#[ffier::reexport]` at that crate's root, like handles.

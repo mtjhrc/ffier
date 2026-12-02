@@ -4,7 +4,7 @@
 //! abort. Its own test binary, since the load policy is set once per process.
 #![cfg(all(unix, feature = "ffier-dynlookup", not(feature = "ffier-strong")))]
 
-use ffier_test_lib_via_cdylib::{Fruit, Mixer, TestError, ffi};
+use ffier_test_lib_via_cdylib::{Fruit, Mixer, TestError, ffier};
 
 struct Plain;
 
@@ -33,19 +33,19 @@ impl Fruit for PanicsWhenBoxed {
         tags.len() as i32
     }
 
-    fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> {
+    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> {
         panic!("boxing failed")
     }
 }
 
 #[test]
 fn an_unloaded_callback_destructor_panics_before_the_callback_is_boxed() {
-    ffi::set_load_policy(ffi::LoadPolicy::Explicit).unwrap();
+    ffier::set_load_policy(ffier::LoadPolicy::Explicit).unwrap();
     // `ft_fruit_destroy` is left unloaded.
-    ffi::require(&[
-        ffi::Symbol::FtMixerNew,
-        ffi::Symbol::FtMixerDestroy,
-        ffi::Symbol::FtMixerBlendDynamic,
+    ffier::require(&[
+        ffier::Symbol::FtMixerNew,
+        ffier::Symbol::FtMixerDestroy,
+        ffier::Symbol::FtMixerBlendDynamic,
     ])
     .unwrap();
     let mut mixer = Mixer::new();

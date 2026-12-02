@@ -5,7 +5,7 @@ use std::fmt::Write;
 use ffier_schema::{ExportedType, Library, LifetimeVariance, Receiver, Return};
 
 use crate::cfg::emit_cfg_attr;
-use crate::ffi::{SymbolInfo, emit_extern_fns, extern_fn, extern_fn_from_method};
+use crate::ffi::{RawBindings, emit_extern_fns, extern_fn, extern_fn_from_method};
 use crate::ffi_traits::TOKEN;
 use crate::methods::emit_method_wrapper;
 use crate::thread_safety::emit_thread_safety_impls;
@@ -14,7 +14,7 @@ pub(crate) fn emit_exported_type(
     out: &mut String,
     ty: &ExportedType,
     lib: &Library,
-    symbols: &mut Vec<SymbolInfo>,
+    raw: &mut RawBindings,
 ) {
     let entry = lib.type_entry(&ty.name).unwrap();
     let type_tag = entry.type_tag.unwrap();
@@ -43,7 +43,7 @@ pub(crate) fn emit_exported_type(
     for m in &ty.methods {
         fns.push(extern_fn_from_method(&m.ffi_name, m, lib));
     }
-    emit_extern_fns(out, &fns, ty.cfg.as_ref(), symbols);
+    emit_extern_fns(raw, &fns, ty.cfg.as_ref());
 
     // Struct definition
     emit_cfg_attr(out, ty.cfg.as_ref());
@@ -89,7 +89,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ffier::FfiHandle<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier::FfiHandle<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
@@ -104,7 +104,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ffier::ClientHandle<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier::ClientHandle<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
@@ -154,7 +154,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ffier::FfiType<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier::FfiType<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(out, "    type CRepr = *mut core::ffi::c_void;").unwrap();
@@ -163,24 +163,24 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ffier::IntoC<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier::IntoC<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
         out,
-        "    fn into_c(self) -> *mut core::ffi::c_void {{ ffier::ClientHandle::<{TOKEN}>::into_raw(self) }}"
+        "    fn into_c(self) -> *mut core::ffi::c_void {{ ::ffier::ClientHandle::<{TOKEN}>::into_raw(self) }}"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();
     emit_cfg_attr(out, cfg);
     writeln!(
         out,
-        "impl{lt_params} ffier::FromC<{TOKEN}> for {self_ty} {{"
+        "impl{lt_params} ::ffier::FromC<{TOKEN}> for {self_ty} {{"
     )
     .unwrap();
     writeln!(
         out,
-        "    unsafe fn from_c(repr: *mut core::ffi::c_void) -> Self {{ unsafe {{ <Self as ffier::ClientHandle<{TOKEN}>>::from_raw(repr) }} }}"
+        "    unsafe fn from_c(repr: *mut core::ffi::c_void) -> Self {{ unsafe {{ <Self as ::ffier::ClientHandle<{TOKEN}>>::from_raw(repr) }} }}"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();
@@ -241,7 +241,12 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, ty.cfg.as_ref());
     writeln!(out, "impl{lt_params} Drop for {}{lt_params} {{", ty.name).unwrap();
     writeln!(out, "    fn drop(&mut self) {{").unwrap();
-    writeln!(out, "        unsafe {{ {}(self.0) }}", ty.destroy_ffi_name).unwrap();
+    writeln!(
+        out,
+        "        unsafe {{ ffi::{}(self.0) }}",
+        ty.destroy_ffi_name
+    )
+    .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();

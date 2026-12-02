@@ -53,7 +53,7 @@ mod tests {
         let m = Mixer::new();
         let label_len = unsafe {
             ft_mixer_fruit_label_len(
-                ffier::ClientHandle::<__FfierLocalToken>::as_handle(&m),
+                ::ffier::ClientHandle::<__FfierLocalToken>::as_handle(&m),
                 Pear { weight: 42 }.__into_raw_handle(),
             )
         };

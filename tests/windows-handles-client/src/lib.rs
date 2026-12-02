@@ -22,23 +22,23 @@ mod tests {
                     libloading::os::windows::Library::new(env!("FIXTURE_LIBRARY")).unwrap();
                 #[cfg(unix)]
                 let library = libloading::os::unix::Library::new(env!("FIXTURE_LIBRARY")).unwrap();
-                ffi::set_library_handle(core::ptr::NonNull::new(library.into_raw() as *mut _))
+                ffier::set_library_handle(core::ptr::NonNull::new(library.into_raw() as *mut _))
                     .unwrap();
-                ffi::set_load_policy(ffi::LoadPolicy::Explicit).unwrap();
+                ffier::set_load_policy(ffier::LoadPolicy::Explicit).unwrap();
             });
         }
-        ffi::require(&[
-            ffi::Symbol::WindowsHandlesHandleApiRaw,
-            ffi::Symbol::WindowsHandlesHandleApiOptionalRaw,
-            ffi::Symbol::WindowsHandlesHandleApiTake,
-            ffi::Symbol::WindowsHandlesHandleApiOptionalTake,
-            ffi::Symbol::WindowsHandlesHandleApiFromReady,
-            ffi::Symbol::WindowsHandlesConsoleBuilderNew,
-            ffi::Symbol::WindowsHandlesConsoleBuilderAddTtyPort,
-            ffi::Symbol::WindowsHandlesConsoleBuilderDestroy,
-            ffi::Symbol::WindowsHandlesInitLog,
-            ffi::Symbol::WindowsHandlesNewConsole,
-            ffi::Symbol::WindowsHandlesReadySourceReadyIsValid,
+        ffier::require(&[
+            ffier::Symbol::WindowsHandlesHandleApiRaw,
+            ffier::Symbol::WindowsHandlesHandleApiOptionalRaw,
+            ffier::Symbol::WindowsHandlesHandleApiTake,
+            ffier::Symbol::WindowsHandlesHandleApiOptionalTake,
+            ffier::Symbol::WindowsHandlesHandleApiFromReady,
+            ffier::Symbol::WindowsHandlesConsoleBuilderNew,
+            ffier::Symbol::WindowsHandlesConsoleBuilderAddTtyPort,
+            ffier::Symbol::WindowsHandlesConsoleBuilderDestroy,
+            ffier::Symbol::WindowsHandlesInitLog,
+            ffier::Symbol::WindowsHandlesNewConsole,
+            ffier::Symbol::WindowsHandlesReadySourceReadyIsValid,
         ])
         .unwrap();
     }
@@ -132,11 +132,12 @@ mod lazy_client {
             let library = libloading::os::windows::Library::new(env!("FIXTURE_LIBRARY")).unwrap();
             #[cfg(unix)]
             let library = libloading::os::unix::Library::new(env!("FIXTURE_LIBRARY")).unwrap();
-            ffi::set_library_handle(core::ptr::NonNull::new(library.into_raw() as *mut _)).unwrap();
+            ffier::set_library_handle(core::ptr::NonNull::new(library.into_raw() as *mut _))
+                .unwrap();
         }
         assert!(!init_log(None));
-        assert!(ffi::set_load_policy(ffi::LoadPolicy::Explicit).is_err());
-        assert!(unsafe { ffi::set_library_handle(None) }.is_err());
+        assert!(ffier::set_load_policy(ffier::LoadPolicy::Explicit).is_err());
+        assert!(unsafe { ffier::set_library_handle(None) }.is_err());
     }
 }
 
@@ -154,8 +155,8 @@ mod executable_client {
     fn default_source_does_not_search_loaded_dlls() {
         let _library =
             unsafe { libloading::os::windows::Library::new(env!("FIXTURE_LIBRARY")).unwrap() };
-        assert!(!ffi::Symbol::WindowsHandlesInitLog.is_available());
-        let error = ffi::require(&[ffi::Symbol::WindowsHandlesInitLog]).unwrap_err();
+        assert!(!ffier::Symbol::WindowsHandlesInitLog.is_available());
+        let error = ffier::require(&[ffier::Symbol::WindowsHandlesInitLog]).unwrap_err();
         assert!(std::error::Error::source(&error).is_some());
     }
 }
