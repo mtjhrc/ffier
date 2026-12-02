@@ -195,6 +195,26 @@ fn conditional_owners_keep_handles_used_by_unconditional_signatures() {
 }
 
 #[test]
+fn parameterless_functions_declare_a_void_prototype() {
+    let mut schema = schema();
+    let mut new = method("new", None, None);
+    new["receiver"] = json!("none");
+    new["ffi_name"] = json!("ft_widget_new");
+    new["ret"] = json!({"return_kind": "value", "type": "Widget"});
+    schema["exported_types"] = json!([{
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "methods": [new]
+    }]);
+    let header = header(schema);
+    assert!(
+        header
+            .contains("FtWidget ft_widget_new(void);\ntypedef FtWidget (*ft_widget_new_fn)(void);")
+    );
+    assert!(!header.contains("();"));
+    #[cfg(unix)]
+    c_compiler(&header, &["-fsyntax-only", "-Wstrict-prototypes"]);
+}
+
+#[test]
 fn invalid_or_colliding_guard_names_return_errors() {
     for (predicates, expected) in [
         (
