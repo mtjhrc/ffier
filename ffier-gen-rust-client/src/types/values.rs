@@ -1,6 +1,5 @@
 //! Fixed-layout value structs and their borrowed FFI conversions.
 
-use std::collections::HashSet;
 use std::fmt::Write;
 
 use ffier_schema::Library;
@@ -13,39 +12,7 @@ use super::{emit_conversions_generic, emit_transparent};
 /// Emit fixed-layout value structs, dependencies first so nested structs are
 /// already declared when used as inline fields.
 pub(crate) fn emit_value_structs(out: &mut String, lib: &Library) {
-    fn visit<'a>(
-        value: &'a ffier_schema::ValueStruct,
-        lib: &'a Library,
-        visiting: &mut HashSet<&'a str>,
-        emitted: &mut HashSet<&'a str>,
-        ordered: &mut Vec<&'a ffier_schema::ValueStruct>,
-    ) {
-        if emitted.contains(value.name.as_str()) || !visiting.insert(value.name.as_str()) {
-            return;
-        }
-        for field in &value.fields {
-            if lib.is_value_struct(&field.type_ref.type_name)
-                && let Some(dependency) = lib
-                    .value_structs
-                    .iter()
-                    .find(|candidate| candidate.name == field.type_ref.type_name)
-            {
-                visit(dependency, lib, visiting, emitted, ordered);
-            }
-        }
-        visiting.remove(value.name.as_str());
-        emitted.insert(value.name.as_str());
-        ordered.push(value);
-    }
-
-    let mut visiting = HashSet::new();
-    let mut emitted = HashSet::new();
-    let mut ordered = Vec::new();
-    for value in &lib.value_structs {
-        visit(value, lib, &mut visiting, &mut emitted, &mut ordered);
-    }
-
-    for value in ordered {
+    for value in lib.value_structs_in_dependency_order() {
         emit_cfg_attr(out, value.cfg.as_ref());
         writeln!(out, "/// Fixed-layout value struct.").unwrap();
         writeln!(out, "#[repr(C)]").unwrap();
