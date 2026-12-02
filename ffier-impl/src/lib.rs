@@ -55,13 +55,12 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Define a `bitflags!` type and export it for FFI.
 ///
-/// Wraps the `bitflags!` macro invocation: the type is always defined,
-/// and the FFI metadata (FfiType impl, schema entry) is gated behind
-/// the specified Cargo feature.
+/// Wraps the `bitflags!` macro invocation: the type is always defined, and
+/// its FFI metadata is only used once a `library_definition!` registers it,
+/// which the crate gates behind its FFI feature.
 ///
 /// ```ignore
 /// ffier::export_bitflags! {
-///     if = "ffi",
 ///     bitflags::bitflags! {
 ///         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 ///         pub struct Permissions: u32 {
