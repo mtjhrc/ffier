@@ -52,6 +52,8 @@
 
 ### Fixed
 
+- The C header declares a parameterless function `(void)`; before C23, `()`
+  declared no prototype, so a call with arguments compiled.
 - `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
   a new handle; they used to drop it.
 - The bridge checks that each type the schema names is the type it uses.
