@@ -100,7 +100,7 @@ impl TypeRefExt for TypeRef {
         if tok == TOKEN {
             format!("{C_REPR_ALIAS}<{ty}>")
         } else {
-            format!("<{ty} as ::ffier::FfiType<{tok}>>::CRepr")
+            format!("<{ty} as ::ffier_rt::FfiType<{tok}>>::CRepr")
         }
     }
 
@@ -108,10 +108,10 @@ impl TypeRefExt for TypeRef {
         let tok = token(self, lib);
         if is_borrowed_handle(self, lib) {
             // Keep the borrow's lifetime when lending a handle.
-            format!("::ffier::ClientHandle::<{tok}>::as_handle({arg})")
+            format!("::ffier_rt::ClientHandle::<{tok}>::as_handle({arg})")
         } else {
             let ty = client_type(self, false);
-            format!("<{ty} as ::ffier::IntoC<{tok}>>::into_c({arg})")
+            format!("<{ty} as ::ffier_rt::IntoC<{tok}>>::into_c({arg})")
         }
     }
 
@@ -124,6 +124,6 @@ impl TypeRefExt for TypeRef {
         }
         let ty = client_type(self, false);
         let tok = token(self, lib);
-        format!("unsafe {{ <{ty} as ::ffier::FromC<{tok}>>::from_c({arg}) }}")
+        format!("unsafe {{ <{ty} as ::ffier_rt::FromC<{tok}>>::from_c({arg}) }}")
     }
 }

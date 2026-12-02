@@ -176,7 +176,7 @@ pub(crate) fn emit_trait_impl(
 
     writeln!(
         out,
-        "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized {{"
+        "    fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> where Self: Sized {{"
     )
     .unwrap();
     writeln!(
@@ -186,7 +186,7 @@ pub(crate) fn emit_trait_impl(
     .unwrap();
     writeln!(
         out,
-        "            unsafe {{ drop(<{}{} as ::ffier::ClientHandle<{TOKEN}>>::from_raw(raw)) }};",
+        "            unsafe {{ drop(<{}{} as ::ffier_rt::ClientHandle<{TOKEN}>>::from_raw(raw)) }};",
         ti.struct_name,
         if ti.struct_lifetime_args.is_empty() {
             String::new()
@@ -199,29 +199,29 @@ pub(crate) fn emit_trait_impl(
     writeln!(out, "        let this = std::mem::ManuallyDrop::new(self);").unwrap();
     writeln!(
         out,
-        "        unsafe {{ ::ffier::CallbackHandle::from_raw(this.0, destroy) }}"
+        "        unsafe {{ ::ffier_rt::CallbackHandle::from_raw(this.0, destroy) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(
         out,
-        "    fn __borrow_callback_handle(&self) -> ::ffier::CallbackHandle<&Self> {{"
+        "    fn __borrow_callback_handle(&self) -> ::ffier_rt::CallbackHandle<&Self> {{"
     )
     .unwrap();
     writeln!(
         out,
-        "        unsafe {{ ::ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
+        "        unsafe {{ ::ffier_rt::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(
         out,
-        "    fn __borrow_callback_handle_mut(&mut self) -> ::ffier::CallbackHandle<&mut Self> {{"
+        "    fn __borrow_callback_handle_mut(&mut self) -> ::ffier_rt::CallbackHandle<&mut Self> {{"
     )
     .unwrap();
     writeln!(
         out,
-        "        unsafe {{ ::ffier::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
+        "        unsafe {{ ::ffier_rt::CallbackHandle::from_raw(self.0, |_| {{}}) }}"
     )
     .unwrap();
     writeln!(out, "    }}").unwrap();
