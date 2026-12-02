@@ -27,9 +27,6 @@ pub(super) fn symbol_to_variant(c_name: &str) -> String {
 
 /// Emit shared metadata and the feature-selected loading API.
 pub(crate) fn emit_symbol_api(out: &mut String, symbols: &[SymbolInfo], always_loaded: &[String]) {
-    out.push_str("/// FFI symbol loading and client configuration.\npub mod ffi {\n");
-    out.push_str("pub use super::__ffier_owned::OwnedStr;\n");
-
     // Resolve ABI types in the library API's scope, separate from loader types
     // such as Symbol and LoadError, which may also be user-defined type names.
     out.push_str(
@@ -257,7 +254,7 @@ pub(super) fn __ffier_symbol<F>(symbol: Symbol, slot: &std::sync::OnceLock<F>) -
     slot.get().unwrap_or_else(|| {
         match __FFIER_POLICY.get_or_init(|| LoadPolicy::Lazy) {
             LoadPolicy::Explicit => panic!(
-                "symbol `{}` not loaded; call ffi::require() first", symbol.c_name()),
+                "symbol `{}` not loaded; call ffier::require() first", symbol.c_name()),
             LoadPolicy::Lazy => require(&[symbol]).unwrap_or_else(|error|
                 panic!("failed to load symbol `{}`: {error}", symbol.c_name())),
         }
@@ -325,7 +322,6 @@ pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
             Ok(())
         })?
     }
-}
 }
 "#,
     );

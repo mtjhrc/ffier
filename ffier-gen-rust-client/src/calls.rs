@@ -32,7 +32,7 @@ pub(crate) fn emit_call_body(
     lib: &Library,
     receiver_return: Option<&str>,
 ) {
-    writeln!(out, "{indent}{ffi_name}__resolve();").unwrap();
+    writeln!(out, "{indent}ffi::{ffi_name}__resolve();").unwrap();
     // Boxing a callback can still panic: it resolves the vtable handle
     // allocator, and an implementor may override the boxing. Box every
     // callback first, while the receiver and every other argument are still
@@ -92,7 +92,7 @@ fn emit_ffi_call_return(
             .chain(out_params.iter().copied())
             .collect::<Vec<_>>()
             .join(", ");
-        format!("{ffi_name}({args})")
+        format!("ffi::{ffi_name}({args})")
     };
     let err = |err_type: &str| format!("Err(unsafe {{ {err_type}::from_ffi(__r, __err) }})");
     match (ret, receiver_return) {
@@ -184,7 +184,7 @@ fn emit_ffi_call_return(
                     writeln!(out, "{i}}} else {{").unwrap();
                     writeln!(
                         out,
-                        "{i}    let __r = unsafe {{ {error_result_fn}(__err) }};"
+                        "{i}    let __r = unsafe {{ ffi::{error_result_fn}(__err) }};"
                     )
                     .unwrap();
                     writeln!(out, "{i}    {}", err(err_type)).unwrap();

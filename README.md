@@ -132,33 +132,36 @@ executable on Windows. Windows DLL clients should pass an explicit `HMODULE`
 from `libloading::os::windows::Library::into_raw()` (cast to a pointer) and
 keep the DLL loaded while the client is in use.
 
-Generated clients keep ffier loading and configuration APIs in an inline `ffi`
-module, alongside the library's root-level types and functions. With
-`ffier-dynlookup`, configure the lookup source once:
+Generated clients expose the library's safe types and functions at the root.
+The `ffi` module contains raw C bindings and vtable layouts. The `ffier`
+module contains symbol loading, configuration, and `OwnedStr`.
+Use `::ffier` to refer to the runtime crate from the scope that includes the
+generated source.
+With `ffier-dynlookup`, configure the lookup source once:
 
 ```rust
-use my_client::ffi;
+use my_client::ffier;
 
 // `handle` is a dlopen handle or Windows HMODULE cast to a pointer.
 // Keep its library loaded; `None` selects the platform default lookup source.
-unsafe { ffi::set_library_handle(Some(handle))?; }
-ffi::set_load_policy(ffi::LoadPolicy::Explicit)?; // optional; Lazy is the default
+unsafe { ffier::set_library_handle(Some(handle))?; }
+ffier::set_load_policy(ffier::LoadPolicy::Explicit)?; // optional; Lazy is the default
 ```
 
-`ffi::LoadPolicy::Lazy` resolves each symbol on first call and panics if lookup
-fails. `ffi::LoadPolicy::Explicit` panics on unloaded calls until
-`ffi::require(&[ffi::Symbol::...])` loads them, catching version mismatches up
-front. Each setter succeeds once; later calls return `ffi::SetLibraryError`.
-Without `ffi::set_library_handle`, lookups use the platform default source
+`ffier::LoadPolicy::Lazy` resolves each symbol on first call and panics if lookup
+fails. `ffier::LoadPolicy::Explicit` panics on unloaded calls until
+`ffier::require(&[ffier::Symbol::...])` loads them, catching version mismatches up
+front. Each setter succeeds once; later calls return `ffier::SetLibraryError`.
+Without `ffier::set_library_handle`, lookups use the platform default source
 described above.
-`ffi::Symbol::is_available()` probes without caching.
+`ffier::Symbol::is_available()` probes without caching.
 
 If the schema exports any vtable, the library must provide
 `PREFIX_vtable_handle_new`. All vtables share this allocator; explicit and lazy
 loading resolve it automatically.
 
-Strong linking keeps the same API: both setters and `ffi::require()` succeed as
-no-ops, and `ffi::Symbol::is_available()` returns `true`. Select it per application
+Strong linking keeps the same API: both setters and `ffier::require()` succeed as
+no-ops, and `ffier::Symbol::is_available()` returns `true`. Select it per application
 without regenerating:
 
 ```toml

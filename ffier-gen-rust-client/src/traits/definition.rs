@@ -6,7 +6,7 @@ use ffier_schema::{ImplementableTrait, Library, Method};
 
 use crate::calls::emit_call_body;
 use crate::cfg::emit_cfg_attr;
-use crate::ffi::{ExternFn, SymbolInfo, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
+use crate::ffi::{ExternFn, RawBindings, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
 use crate::signature::build_trait_method_sig;
 
 use super::vtable::{emit_vtable_constructor, emit_vtable_struct};
@@ -15,7 +15,7 @@ pub(crate) fn emit_implementable_trait(
     out: &mut String,
     tr: &ImplementableTrait,
     lib: &Library,
-    symbols: &mut Vec<SymbolInfo>,
+    raw: &mut RawBindings,
 ) {
     let entry = lib.type_entry(&tr.name).unwrap();
     let type_tag = entry.type_tag.unwrap();
@@ -78,12 +78,12 @@ pub(crate) fn emit_implementable_trait(
     writeln!(out).unwrap();
 
     // Vtable struct
-    emit_vtable_struct(out, tr, lib, vtable_name);
+    emit_vtable_struct(&mut raw.declarations, tr, lib, vtable_name);
     emit_cfg_attr(out, tr.cfg.as_ref());
     writeln!(out, "#[allow(non_snake_case)]").unwrap();
     writeln!(
         out,
-        "fn __ffier_vtable_{}<__T: {}>() -> &'static {vtable_name} {{",
+        "fn __ffier_vtable_{}<__T: {}>() -> &'static ffi::{vtable_name} {{",
         tr.name, tr.name
     )
     .unwrap();
@@ -103,17 +103,16 @@ pub(crate) fn emit_implementable_trait(
         })
         .collect();
     if !default_fns.is_empty() {
-        emit_extern_fns(out, &default_fns, tr.cfg.as_ref(), symbols);
+        emit_extern_fns(raw, &default_fns, tr.cfg.as_ref());
     }
     emit_extern_fns(
-        out,
+        raw,
         &[extern_fn(
             &tr.destroy_ffi_name,
             vec!["handle: *mut core::ffi::c_void".to_string()],
             String::new(),
         )],
         tr.cfg.as_ref(),
-        symbols,
     );
 }
 
@@ -126,25 +125,25 @@ pub(super) fn emit_callback_handle_methods(
 ) {
     writeln!(out, "    #[doc(hidden)]").unwrap();
     if let Some((type_tag, trait_name, vtable_name)) = vtable {
-        writeln!(out, "    fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> where Self: Sized {{").unwrap();
+        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized {{").unwrap();
         writeln!(
             out,
             "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{"
         )
         .unwrap();
-        writeln!(out, "        unsafe {{ {destroy_fn}(raw) }};").unwrap();
+        writeln!(out, "        unsafe {{ ffi::{destroy_fn}(raw) }};").unwrap();
         writeln!(out, "        }}").unwrap();
         // Resolve the constructor, and the destructor the returned handle
         // calls when dropped, before the box is released: a missing symbol
         // then panics while `self` is still owned and dropped normally, and
         // dropping the handle while unwinding cannot panic again.
-        writeln!(out, "        {prefix}_vtable_handle_new__resolve();").unwrap();
-        writeln!(out, "        {destroy_fn}__resolve();").unwrap();
-        writeln!(out, "        let value = ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const {vtable_name} as *const core::ffi::c_void, user_data: Box::into_raw(Box::new(self)) as *const core::ffi::c_void }};").unwrap();
-        writeln!(out, "        unsafe {{ ffier::CallbackHandle::from_raw({prefix}_vtable_handle_new({type_tag}, value.vtable_ptr, value.user_data), destroy) }}").unwrap();
+        writeln!(out, "        ffi::{prefix}_vtable_handle_new__resolve();").unwrap();
+        writeln!(out, "        ffi::{destroy_fn}__resolve();").unwrap();
+        writeln!(out, "        let value = ::ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: Box::into_raw(Box::new(self)) as *const core::ffi::c_void }};").unwrap();
+        writeln!(out, "        unsafe {{ ::ffier::CallbackHandle::from_raw(ffi::{prefix}_vtable_handle_new({type_tag}, value.vtable_ptr, value.user_data), destroy) }}").unwrap();
         writeln!(out, "    }}").unwrap();
     } else {
-        writeln!(out, "    fn __into_callback_handle(self) -> ffier::CallbackHandle<Box<Self>> where Self: Sized;").unwrap();
+        writeln!(out, "    fn __into_callback_handle(self) -> ::ffier::CallbackHandle<Box<Self>> where Self: Sized;").unwrap();
     }
     for (method, reference) in [
         ("__borrow_callback_handle", "&self"),
@@ -164,21 +163,21 @@ pub(super) fn emit_callback_handle_methods(
             };
             writeln!(
                 out,
-                "    fn {method}({reference}) -> ffier::CallbackHandle<{borrowed}> where Self: Sized {{"
+                "    fn {method}({reference}) -> ::ffier::CallbackHandle<{borrowed}> where Self: Sized {{"
             )
             .unwrap();
-            writeln!(out, "        let value = ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const {vtable_name} as *const core::ffi::c_void, user_data: {pointer} as *const core::ffi::c_void }};").unwrap();
+            writeln!(out, "        let value = ::ffier::VtableHandle {{ vtable_ptr: __ffier_vtable_{trait_name}::<Self>() as *const ffi::{vtable_name} as *const core::ffi::c_void, user_data: {pointer} as *const core::ffi::c_void }};").unwrap();
             // The borrowed shell belongs to this client, so allocate and free
             // it here. Its metadata forbids consuming it inside the library.
             // Never run the callback drop: user_data only borrows Self.
-            writeln!(out, "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{ unsafe {{ drop(Box::from_raw(raw as *mut ffier::FfierHandle<ffier::VtableHandle>)) }} }}").unwrap();
-            writeln!(out, "        let shell = Box::new(ffier::FfierHandle {{ type_tag: {type_tag}, metadata: 0, value }});").unwrap();
-            writeln!(out, "        unsafe {{ ffier::CallbackHandle::from_raw(Box::into_raw(shell) as *mut core::ffi::c_void, destroy) }}").unwrap();
+            writeln!(out, "        unsafe fn destroy(raw: *mut core::ffi::c_void) {{ unsafe {{ drop(Box::from_raw(raw as *mut ::ffier::FfierHandle<::ffier::VtableHandle>)) }} }}").unwrap();
+            writeln!(out, "        let shell = Box::new(::ffier::FfierHandle {{ type_tag: {type_tag}, metadata: 0, value }});").unwrap();
+            writeln!(out, "        unsafe {{ ::ffier::CallbackHandle::from_raw(Box::into_raw(shell) as *mut core::ffi::c_void, destroy) }}").unwrap();
             writeln!(out, "    }}").unwrap();
         } else {
             writeln!(
                 out,
-                "    fn {method}({reference}) -> ffier::CallbackHandle<{borrowed}> where Self: Sized;"
+                "    fn {method}({reference}) -> ::ffier::CallbackHandle<{borrowed}> where Self: Sized;"
             )
             .unwrap();
         }
@@ -198,23 +197,23 @@ pub(super) fn emit_default_dispatch_body(
 
     writeln!(
         out,
-        "        let __vtable: &'static {vtable_name} = __ffier_vtable_{}::<Self>();",
+        "        let __vtable: &'static ffi::{vtable_name} = __ffier_vtable_{}::<Self>();",
         tr.name
     )
     .unwrap();
     writeln!(
         out,
-        "        let __metadata: u32 = ffier::default_dispatch_metadata({});",
+        "        let __metadata: u32 = ::ffier::default_dispatch_metadata({});",
         index
     )
     .unwrap();
-    writeln!(out, "        let mut __temp = ffier::FfierHandle {{").unwrap();
+    writeln!(out, "        let mut __temp = ::ffier::FfierHandle {{").unwrap();
     writeln!(out, "            type_tag: {type_tag}u32,").unwrap();
     writeln!(out, "            metadata: __metadata,").unwrap();
-    writeln!(out, "            value: ffier::VtableHandle {{").unwrap();
+    writeln!(out, "            value: ::ffier::VtableHandle {{").unwrap();
     writeln!(
         out,
-        "                vtable_ptr: __vtable as *const {vtable_name} as *const core::ffi::c_void,"
+        "                vtable_ptr: __vtable as *const ffi::{vtable_name} as *const core::ffi::c_void,"
     )
     .unwrap();
     writeln!(
@@ -230,7 +229,7 @@ pub(super) fn emit_default_dispatch_body(
         dispatch_fn,
         None,
         Some(
-            "&mut __temp as *mut ffier::FfierHandle<ffier::VtableHandle> as *mut core::ffi::c_void",
+            "&mut __temp as *mut ::ffier::FfierHandle<::ffier::VtableHandle> as *mut core::ffi::c_void",
         ),
         &m.params,
         &m.ret,
