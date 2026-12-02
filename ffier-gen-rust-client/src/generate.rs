@@ -6,7 +6,7 @@ use std::fmt::Write;
 use ffier_schema::{Library, Method, TypeKind};
 
 use crate::error::{emit_error, emit_error_trait_externs};
-use crate::ffi::{emit_extern_fns, emit_symbol_api, extern_fn_private};
+use crate::ffi::{RawBindings, emit_extern_fns, emit_symbol_api, extern_fn_private};
 use crate::ffi_traits::{C_REPR_ALIAS, TOKEN};
 use crate::formatting::rustfmt;
 use crate::functions::emit_free_function;
@@ -115,25 +115,20 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         }
     }
 
-    // The token for the shared `ffier` conversion traits; see `ffi_traits`.
+    let mut raw = RawBindings::default();
     writeln!(
         out,
-        "/// This client's token for the `ffier` conversion traits."
+        "#[doc(hidden)]\npub use self::ffi::{TOKEN};\n\
+         #[allow(unused_imports)]\nuse self::ffi::{C_REPR_ALIAS};\n"
     )
     .unwrap();
-    writeln!(out, "#[doc(hidden)]").unwrap();
-    writeln!(out, "pub struct {TOKEN};").unwrap();
-    writeln!(out).unwrap();
-    writeln!(out, "/// The C representation of `T`.").unwrap();
-    writeln!(out, "#[doc(hidden)]").unwrap();
+    // Foreign bridges use the hidden re-export for shared handle conversions.
     writeln!(
-        out,
-        "pub type {C_REPR_ALIAS}<T> = <T as ffier::FfiType<{TOKEN}>>::CRepr;"
+        raw.declarations,
+        "#[doc(hidden)]\npub struct {TOKEN};\n\
+         #[doc(hidden)]\npub type {C_REPR_ALIAS}<T> = <T as ::ffier::FfiType<{TOKEN}>>::CRepr;\n"
     )
     .unwrap();
-    writeln!(out).unwrap();
-
-    let mut symbols = Vec::new();
 
     // 0. Enum constants (FfiType impls + constant values)
     for en in &lib.enum_constants {
@@ -155,7 +150,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         let mut error_fns = vec![
             extern_fn_private(
                 &format!("{}_error_new", lib.prefix),
-                vec!["r: ffier::FfierResult".to_string()],
+                vec!["r: ::ffier::FfierResult".to_string()],
                 " -> *mut core::ffi::c_void".to_string(),
             ),
             extern_fn_private(
@@ -177,11 +172,11 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         {
             error_fns.push(extern_fn_private(
                 &format!("{}_result_message", lib.prefix),
-                vec!["r: ffier::FfierResult".to_string()],
-                " -> ffier::FfierBytes".to_string(),
+                vec!["r: ::ffier::FfierResult".to_string()],
+                " -> ::ffier::FfierBytes".to_string(),
             ));
         }
-        emit_extern_fns(&mut out, &error_fns, None, &mut symbols);
+        emit_extern_fns(&mut raw, &error_fns, None);
     }
     for err in &lib.errors {
         emit_error(&mut out, err, lib);
@@ -189,7 +184,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
 
     // 2. Exported types
     for ty in &lib.exported_types {
-        emit_exported_type(&mut out, ty, lib, &mut symbols);
+        emit_exported_type(&mut out, ty, lib, &mut raw);
     }
 
     // Library-side allocation helpers. Memory the library allocates must be
@@ -208,17 +203,16 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         ));
     }
     if !alloc_fns.is_empty() {
-        emit_extern_fns(&mut out, &alloc_fns, None, &mut symbols);
+        emit_extern_fns(&mut raw, &alloc_fns, None);
     }
 
     // Owned strings the library allocates: freed only through it.
     let owned_free_fns = vec![extern_fn_private(
         &format!("{}_str_free", lib.prefix),
-        vec!["value: ffier::FfierBytes".to_string()],
+        vec!["value: ::ffier::FfierBytes".to_string()],
         String::new(),
     )];
-    emit_extern_fns(&mut out, &owned_free_fns, None, &mut symbols);
-    emit_owned_types(&mut out, &lib.prefix);
+    emit_extern_fns(&mut raw, &owned_free_fns, None);
 
     // 3. Implementable traits
     // Build trait defaults map: trait_name → vec of defaulted methods
@@ -239,7 +233,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         if lib.type_entry(&tr.name).and_then(|e| e.bless)
             == Some(ffier_schema::Blessing::ErrorTrait)
         {
-            emit_error_trait_externs(&mut out, tr, lib, &mut symbols);
+            emit_error_trait_externs(tr, lib, &mut raw);
             defined_traits.insert(tr.name.clone());
             continue;
         }
@@ -249,7 +243,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         if tr.no_vtable {
             continue;
         }
-        emit_implementable_trait(&mut out, tr, lib, &mut symbols);
+        emit_implementable_trait(&mut out, tr, lib, &mut raw);
         defined_traits.insert(tr.name.clone());
     }
 
@@ -267,7 +261,7 @@ pub fn generate(lib: &Library) -> Result<String, String> {
             lib,
             &mut defined_traits,
             &trait_defaults,
-            &mut symbols,
+            &mut raw,
         );
     }
 
@@ -275,18 +269,23 @@ pub fn generate(lib: &Library) -> Result<String, String> {
     for f in &lib.free_functions {
         // Free functions already handle their own cfg in emit_free_function;
         // type-level cfg is propagated to the schema's FreeFunction.cfg field.
-        emit_free_function(&mut out, f, lib, &mut symbols);
+        emit_free_function(&mut out, f, lib, &mut raw);
     }
 
-    // 6. Namespaced loading/configuration API and symbol caches.
-    if !symbols.is_empty() {
-        // Loaded with every `require`: an owned string's `Drop` and callback
-        // boxing call these without the caller naming them.
-        let always_loaded: Vec<String> = std::iter::once(format!("{}_str_free", lib.prefix))
-            .chain(handle_allocator.clone())
-            .collect();
-        emit_symbol_api(&mut out, &symbols, &always_loaded);
-    }
+    out.push_str("/// Raw C ABI bindings and vtable layouts.\npub mod ffi {\n");
+    out.push_str("#[allow(unused_imports)]\nuse super::*;\n");
+    out.push_str(&raw.declarations);
+    out.push_str("}\n");
+
+    out.push_str("/// Symbol loading and generated client support.\npub mod ffier {\n");
+    // Loaded with every `require`: an owned string's `Drop` and callback
+    // boxing call these without the caller naming them.
+    let always_loaded: Vec<String> = std::iter::once(format!("{}_str_free", lib.prefix))
+        .chain(handle_allocator.clone())
+        .collect();
+    emit_symbol_api(&mut out, &raw.symbols, &always_loaded);
+    emit_owned_types(&mut out, &lib.prefix);
+    out.push_str("}\n");
 
     Ok(rustfmt(&out))
 }
@@ -294,13 +293,11 @@ pub fn generate(lib: &Library) -> Result<String, String> {
 /// The client's owner for a string the library allocated: it frees it through
 /// the library, never with the client's own allocator.
 fn emit_owned_types(out: &mut String, prefix: &str) {
-    writeln!(out, "#[doc(hidden)]").unwrap();
-    writeln!(out, "pub mod __ffier_owned {{").unwrap();
     out.push_str(&format!(
         r#"
 /// An owned string the library allocated. Dropping it frees it through the
 /// library; passing it to a library function hands it back.
-pub struct OwnedStr(ffier::FfierBytes);
+pub struct OwnedStr(::ffier::FfierBytes);
 
 // SAFETY: it owns plain bytes, freed through the library's thread-safe
 // allocator.
@@ -317,7 +314,7 @@ impl core::ops::Deref for OwnedStr {{
 
 impl Drop for OwnedStr {{
     fn drop(&mut self) {{
-        unsafe {{ super::{prefix}_str_free(self.0) }}
+        unsafe {{ super::ffi::{prefix}_str_free(self.0) }}
     }}
 }}
 
@@ -333,21 +330,19 @@ impl core::fmt::Display for OwnedStr {{
     }}
 }}
 
-impl ffier::FfiType<super::{TOKEN}> for OwnedStr {{
-    type CRepr = ffier::FfierBytes;
+impl ::ffier::FfiType<super::ffi::{TOKEN}> for OwnedStr {{
+    type CRepr = ::ffier::FfierBytes;
 }}
-impl ffier::IntoC<super::{TOKEN}> for OwnedStr {{
-    fn into_c(self) -> ffier::FfierBytes {{
+impl ::ffier::IntoC<super::ffi::{TOKEN}> for OwnedStr {{
+    fn into_c(self) -> ::ffier::FfierBytes {{
         core::mem::ManuallyDrop::new(self).0
     }}
 }}
-impl ffier::FromC<super::{TOKEN}> for OwnedStr {{
-    unsafe fn from_c(repr: ffier::FfierBytes) -> Self {{
+impl ::ffier::FromC<super::ffi::{TOKEN}> for OwnedStr {{
+    unsafe fn from_c(repr: ::ffier::FfierBytes) -> Self {{
         Self(repr)
     }}
 }}
 "#
     ));
-    writeln!(out, "}}").unwrap();
-    writeln!(out).unwrap();
 }
