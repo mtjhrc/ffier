@@ -44,6 +44,12 @@
 - Accept lifetime parameters on value structs.
 - The C header marks consumed handles and moved fds.
 
+### Changed
+
+- The C header separates declarations with blank lines, marks sections with
+  banners, and keeps consecutive declarations under one guard in one `#if`
+  block, with no empty blocks.
+
 ### Fixed
 
 - `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
