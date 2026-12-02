@@ -76,6 +76,10 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     out.push_str("#include <string.h>\n");
     out.push_str("#if defined(__APPLE__)\n#include <TargetConditionals.h>\n#endif\n");
     out.push_str("#ifndef _WIN32\n#include <sys/types.h>\n#else\n");
+    // The schema keeps `RawHandle` only when a declaration passes a `HANDLE`.
+    if lib.blessed(Blessing::RawHandle).is_some() {
+        out.push_str("#include <windows.h>\n");
+    }
     // TODO: avoid defining names without a library prefix.
     out.push_str("#define ssize_t intptr_t\n#endif\n");
     out.push('\n');
