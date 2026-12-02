@@ -25,7 +25,7 @@ mod signature;
 
 pub(super) use generate_bridge::generate_bridge;
 
-use builtins::generate_str_free;
+use builtins::generate_owned_free;
 use dispatch::{ErrorInfo, ErrorMap, TraitMap, build_trait_map, generate_self_dispatch_bridge};
 use errors::{
     generate_error_bridge, generate_error_factory, generate_error_getters, generate_strerror_bridge,
@@ -753,8 +753,8 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     let error_getters = generate_error_getters(&first_prefix, &errors, &lib_crate);
     let error_factory = generate_error_factory(&first_prefix, &errors, &lib_crate);
 
-    // Generate str_free function for dropping owned strings (Box<str>)
-    let str_free_fn = generate_str_free(&first_prefix);
+    // Free functions for owned strings and paths (Box<str>, Box<Path>).
+    let str_free_fn = generate_owned_free(&first_prefix);
 
     // Emit JSON schema to the user-specified path.
     if let Err(error) = emit_json(

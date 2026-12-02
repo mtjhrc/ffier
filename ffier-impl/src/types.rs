@@ -259,11 +259,14 @@ pub(crate) fn option_inner(tp: &syn::TypePath) -> &Type {
     single_angle_arg(&tp.path).expect("expected Option<T>")
 }
 
-/// Check if a TypePath is `Box<str>`.
-pub(crate) fn is_box_str(tp: &syn::TypePath) -> bool {
-    is_builtin_type_path(tp, "Box")
-        && single_angle_arg(&tp.path)
-            .is_some_and(|inner| matches!(inner, Type::Path(p) if p.path.is_ident("str")))
+/// The `T` of a `Box<T>`. An owned value crosses as `T`'s representation; the
+/// schema decides which `T` may be boxed.
+pub(crate) fn box_inner(tp: &syn::TypePath) -> Option<&Type> {
+    if is_builtin_type_path(tp, "Box") {
+        single_angle_arg(&tp.path)
+    } else {
+        None
+    }
 }
 
 pub(crate) const PRIMITIVES: &[&str] = &[

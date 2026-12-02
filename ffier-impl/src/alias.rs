@@ -5,7 +5,7 @@ use syn::{GenericArgument, PathArguments, Type, spanned::Spanned, visit_mut::Vis
 
 use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::meta::{self, erase_lifetimes};
-use crate::types::{is_box_str, is_builtin_type_path, is_option, is_primitive, option_inner};
+use crate::types::{box_inner, is_builtin_type_path, is_option, is_primitive, option_inner};
 
 /// Collect the lifetime occurrences of a type in AST order.
 ///
@@ -156,7 +156,8 @@ fn resolve_type(ty: &mut Type, ctx: &mut AliasContext) {
         Type::Group(group) => resolve_type(&mut group.elem, ctx),
         Type::Paren(paren) => resolve_type(&mut paren.elem, ctx),
         Type::Path(tp) if tp.path.is_ident("str") => {}
-        Type::Path(tp) if is_option(tp) => {
+        // `Option<T>` and `Box<T>` keep their own spelling and resolve `T`.
+        Type::Path(tp) if is_option(tp) || box_inner(tp).is_some() => {
             if let Some(PathArguments::AngleBracketed(args)) =
                 tp.path.segments.last_mut().map(|s| &mut s.arguments)
                 && let Some(GenericArgument::Type(inner)) = args.args.first_mut()
@@ -178,16 +179,11 @@ fn resolve_type(ty: &mut Type, ctx: &mut AliasContext) {
                 }
             }
         }
-        Type::Path(_) if !is_primitive(ty) && !is_box_str_path(ty) => {
+        Type::Path(_) if !is_primitive(ty) => {
             *ty = ctx.alias_type(ty);
         }
         _ => {}
     }
-}
-
-/// `Box<str>` stays inline; it has a built-in `FfiType` impl.
-fn is_box_str_path(ty: &Type) -> bool {
-    matches!(ty, Type::Path(tp) if is_box_str(tp))
 }
 
 /// Tracks type aliases needed for cross-crate `$crate::` resolution in metadata macros.
@@ -271,7 +267,10 @@ impl AliasContext {
                 let inner = self.bridge_tokens(inner_ty);
                 quote! { Option<#inner> }
             }
-            Type::Path(tp) if is_box_str(tp) => quote! { Box<str> },
+            Type::Path(tp) if let Some(inner) = box_inner(tp) => {
+                let inner = self.bridge_tokens(inner);
+                quote! { Box<#inner> }
+            }
             _ => self.alias_tokens(ty),
         }
     }

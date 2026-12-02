@@ -1576,6 +1576,25 @@ void contract_violations_abort(void) {
 }
 #endif
 
+/* Owned strings and paths: returned by the library, then either freed through
+ * it or passed back to it, which consumes them. */
+void owned_strings_and_paths(void) {
+    FtStr text = ft_str_owned(FT_STR("plane"));
+    FtStr longer = ft_str_append(text, FT_STR("s")); /* consumes text */
+    assert(longer.len == 6);
+    assert(memcmp(longer.data, "planes", 6) == 0);
+    ft_str_free(longer);
+
+    FtPath path = ft_path_owned(FT_STR("/dev/dri/card0"));
+    assert(path.len == strlen("/dev/dri/card0"));
+    assert(memcmp(path.data, "/dev/dri/card0", path.len) == 0);
+    ft_path_free(path);
+    assert(ft_path_owned_len(ft_path_owned(FT_STR("/tmp"))) == 4); /* consumed */
+
+    FtStr none = { NULL, 0 };
+    ft_str_free(none); /* NULL is a no-op */
+}
+
 /* FT_STR(NULL) is {NULL, 0}: a required string parameter reads it as empty. */
 void null_string_is_empty(void) {
     FtWidget w = ft_widget_with_name(FT_STR(NULL));
@@ -1645,6 +1664,7 @@ int main(int argc, char** argv) {
     printf("\n[string/bytes]\n");
     RUN_TEST(method_returning_str);
     RUN_TEST(null_string_is_empty);
+    RUN_TEST(owned_strings_and_paths);
     RUN_TEST(method_returning_bytes);
     RUN_TEST(method_with_str_param_returning_str);
 

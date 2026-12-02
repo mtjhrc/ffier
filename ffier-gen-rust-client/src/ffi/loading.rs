@@ -294,9 +294,9 @@ impl From<libloading::Error> for LoadError {
 /// Load requested symbols from this client's configured source, skipping
 /// initialized caches and returning the first failure. Without a setter call,
 /// uses the process-global namespace on Unix or the current executable on Windows.
-/// It also loads what the client calls without being asked: the free function
-/// for owned strings, which their `Drop` calls, and, for a client with any
-/// exported vtable, the shared handle allocator. A dropped value then never
+/// It also loads what the client calls without being asked: the free functions
+/// for owned strings and paths, which their `Drop` calls, and, for a client with
+/// any exported vtable, the shared handle allocator. A dropped value then never
 /// looks a symbol up, and cannot fail to free.
 /// With `ffier-strong`, ignores the symbols and always succeeds.
 pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {

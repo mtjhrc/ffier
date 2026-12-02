@@ -36,6 +36,9 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         use ffier_schema::Blessing;
         // Generated signatures spell paths as bare `Path`.
         if lib.blessed(Blessing::Path).is_some() {
+            // Registered whenever any signature names a path, including one a
+            // platform cfg removes.
+            writeln!(out, "#[allow(unused_imports)]").unwrap();
             writeln!(out, "use std::path::Path;").unwrap();
         }
         let fd_blessing_symbols: &[(Blessing, &[&str])] = &[
@@ -207,12 +210,17 @@ pub fn generate(lib: &Library) -> Result<String, String> {
         emit_extern_fns(&mut raw, &alloc_fns, None);
     }
 
-    // Owned strings the library allocates: freed only through it.
-    let owned_free_fns = vec![extern_fn_private(
-        &format!("{}_str_free", lib.prefix),
-        vec!["value: ::ffier_rt::FfierBytes".to_string()],
-        String::new(),
-    )];
+    // Owned strings and paths the library allocates: freed only through it.
+    let owned_free_fns: Vec<_> = ["str_free", "path_free"]
+        .iter()
+        .map(|name| {
+            extern_fn_private(
+                &format!("{}_{name}", lib.prefix),
+                vec!["value: ::ffier_rt::FfierBytes".to_string()],
+                String::new(),
+            )
+        })
+        .collect();
     emit_extern_fns(&mut raw, &owned_free_fns, None);
 
     // 3. Implementable traits
@@ -279,9 +287,11 @@ pub fn generate(lib: &Library) -> Result<String, String> {
     out.push_str("}\n");
 
     out.push_str("/// Symbol loading and generated client support.\npub mod ffier {\n");
-    // Loaded with every `require`: an owned string's `Drop` and callback
+    // Loaded with every `require`: an owned value's `Drop` and callback
     // boxing call these without the caller naming them.
-    let always_loaded: Vec<String> = std::iter::once(format!("{}_str_free", lib.prefix))
+    let always_loaded: Vec<String> = ["str_free", "path_free"]
+        .iter()
+        .map(|name| format!("{}_{name}", lib.prefix))
         .chain(handle_allocator.clone())
         .collect();
     emit_symbol_api(&mut out, &raw.symbols, &always_loaded);
@@ -291,59 +301,72 @@ pub fn generate(lib: &Library) -> Result<String, String> {
     Ok(rustfmt(&out))
 }
 
-/// The client's owner for a string the library allocated: it frees it through
-/// the library, never with the client's own allocator.
+/// The client's owners for strings and paths the library allocated: they free
+/// them through the library, never with the client's own allocator.
 fn emit_owned_types(out: &mut String, prefix: &str) {
-    out.push_str(&format!(
-        r#"
-/// An owned string the library allocated. Dropping it frees it through the
+    let owned = |name: &str, target: &str, deref: &str, free: &str, what: &str| {
+        format!(
+            r#"
+/// An owned {what} the library allocated. Dropping it frees it through the
 /// library; passing it to a library function hands it back.
-pub struct OwnedStr(::ffier_rt::FfierBytes);
+pub struct {name}(::ffier_rt::FfierBytes);
 
 // SAFETY: it owns plain bytes, freed through the library's thread-safe
 // allocator.
-unsafe impl Send for OwnedStr {{}}
-unsafe impl Sync for OwnedStr {{}}
+unsafe impl Send for {name} {{}}
+unsafe impl Sync for {name} {{}}
 
-impl core::ops::Deref for OwnedStr {{
-    type Target = str;
-    fn deref(&self) -> &str {{
-        // SAFETY: the library returned these bytes as a string.
-        unsafe {{ self.0.as_str_unchecked() }}
+impl core::ops::Deref for {name} {{
+    type Target = {target};
+    fn deref(&self) -> &{target} {{
+        // SAFETY: the library returned these bytes as a {what}.
+        unsafe {{ {deref} }}
     }}
 }}
 
-impl Drop for OwnedStr {{
+impl Drop for {name} {{
     fn drop(&mut self) {{
-        unsafe {{ super::ffi::{prefix}_str_free(self.0) }}
+        unsafe {{ super::ffi::{prefix}_{free}(self.0) }}
     }}
 }}
 
-impl core::fmt::Debug for OwnedStr {{
+impl core::fmt::Debug for {name} {{
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
         core::fmt::Debug::fmt(&**self, f)
     }}
 }}
 
-impl core::fmt::Display for OwnedStr {{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
-        f.write_str(self)
-    }}
-}}
-
-impl ::ffier_rt::FfiType<super::ffi::{TOKEN}> for OwnedStr {{
+impl ::ffier_rt::FfiType<super::ffi::{TOKEN}> for {name} {{
     type CRepr = ::ffier_rt::FfierBytes;
 }}
-impl ::ffier_rt::IntoC<super::ffi::{TOKEN}> for OwnedStr {{
+impl ::ffier_rt::IntoC<super::ffi::{TOKEN}> for {name} {{
     fn into_c(self) -> ::ffier_rt::FfierBytes {{
         core::mem::ManuallyDrop::new(self).0
     }}
 }}
-impl ::ffier_rt::FromC<super::ffi::{TOKEN}> for OwnedStr {{
+impl ::ffier_rt::FromC<super::ffi::{TOKEN}> for {name} {{
     unsafe fn from_c(repr: ::ffier_rt::FfierBytes) -> Self {{
         Self(repr)
     }}
 }}
 "#
+        )
+    };
+    out.push_str(&owned(
+        "OwnedStr",
+        "str",
+        "self.0.as_str_unchecked()",
+        "str_free",
+        "string",
     ));
+    out.push_str(&owned(
+        "OwnedPath",
+        "std::path::Path",
+        "self.0.as_path()",
+        "path_free",
+        "path",
+    ));
+    out.push_str(
+        "impl core::fmt::Display for OwnedStr { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str(self) } }\n",
+    );
 }

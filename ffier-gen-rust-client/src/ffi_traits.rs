@@ -14,19 +14,24 @@ pub(crate) const TOKEN: &str = "__FfierLocalToken";
 /// (`_`-prefixed) so it cannot collide with an exported type.
 pub(crate) const C_REPR_ALIAS: &str = "__FfierCRepr";
 
-/// The client's type for a `Box<str>` the library allocated. A client never
-/// rebuilds such a `Box`: that would free it with the client's allocator.
+/// The client's type for a `Box<str>` / `Box<Path>` the library allocated. A
+/// client never rebuilds such a `Box`: that would free it with the client's
+/// allocator.
 fn owned_client_type(tr: &TypeRef) -> String {
-    if tr.type_name != "str" {
-        return format!(
-            "compile_error!(\"ffier: an owned `{}` has no Rust client form\")",
-            tr.type_name
-        );
-    }
+    let owned = match tr.type_name.as_str() {
+        "str" => "ffier::OwnedStr",
+        ffier_schema::PATH_TYPE => "ffier::OwnedPath",
+        other => {
+            return format!(
+                "compile_error!(\"ffier: an owned `{other}` has no Rust client form\")"
+            );
+        }
+    };
     if tr.optional {
-        return "compile_error!(\"ffier: an optional owned string is unsupported\")".to_string();
+        return "compile_error!(\"ffier: an optional owned string or path is unsupported\")"
+            .to_string();
     }
-    "ffier::OwnedStr".to_string()
+    owned.to_string()
 }
 
 /// The token whose impls cover `tr`: the foreign client's for a foreign
@@ -65,7 +70,7 @@ fn client_type(tr: &TypeRef, use_static: bool) -> String {
     }
 }
 
-/// Render a return, with an owned string in the client's form.
+/// Render a return, with an owned string or path in the client's form.
 pub(crate) fn client_return_type(ret: &Return, lib: &Library) -> String {
     match ret {
         Return::Value(tr) if tr.owned => client_type(tr, false),

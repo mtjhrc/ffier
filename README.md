@@ -134,7 +134,7 @@ keep the DLL loaded while the client is in use.
 
 Generated clients expose the library's safe types and functions at the root.
 The `ffi` module contains raw C bindings and vtable layouts. The `ffier`
-module contains symbol loading, configuration, and `OwnedStr`.
+module contains symbol loading, configuration, `OwnedStr` and `OwnedPath`.
 Generated code refers to the runtime crate as `::ffier_rt`.
 With `ffier-dynlookup`, configure the lookup source once:
 
@@ -356,6 +356,17 @@ A convenience macro (`PREFIX_STR(s)`, e.g. `MYLIB_STR(s)`) is generated in
 the C header to construct these from string literals. `{NULL, 0}` is the empty
 string.
 
+### Owned strings and paths
+
+A `Box<str>` or `Box<Path>` return hands C an allocation of the library's own
+allocator. Free it with `PREFIX_str_free` / `PREFIX_path_free`, or pass it back
+to a function of the same library taking `Box<str>` / `Box<Path>`, which
+consumes it. Such a parameter only accepts a value that library returned: it is
+freed with that library's allocator. A generated Rust client represents these
+values as `ffier::OwnedStr` / `ffier::OwnedPath`, which free through the
+library when dropped, so a client never frees library memory with its own
+allocator.
+
 ## Path representation
 
 Paths reuse the `ptr + len` shape, aliased to the bytes struct in the C header
@@ -367,6 +378,11 @@ string type. UTF-8 is valid on every platform and is not re-validated:
 - Windows: WTF-8, a superset of UTF-8.
 - macOS: the OS resolves names as UTF-8.
 - Linux and other Unixes: arbitrary bytes except NUL.
+
+A C caller on Windows holding a `wchar_t` path cannot produce WTF-8 itself. A
+library can register the builtin `fn ffier::builtins::path_from_wide`, which
+takes UTF-16 code units and returns an owned path to pass to the library's
+`&Path` parameters and free with `PREFIX_path_free`.
 
 ## Thread safety
 
