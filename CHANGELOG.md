@@ -4,6 +4,9 @@
 
 ### Breaking changes
 
+- Generated JSON schemas require `metadata.version` set to `"0.4.0"`. Both
+  generators reject other versions. The Rust client generator's `generate`
+  function now returns a `Result`.
 - Remove handle slices (`&[&T]` / `&[T]` of handles) and their C and Rust
   support types.
 - Reject borrowed handle returns (`&H`, `Result<&H, E>`), aliases included.

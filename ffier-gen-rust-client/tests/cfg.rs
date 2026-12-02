@@ -1,5 +1,5 @@
 use ffier_gen_rust_client::generate;
-use ffier_schema::{CResultConvention, Cfg, Library, ParamType, Return, TypeRef};
+use ffier_schema::{CResultConvention, Cfg, Library, ParamType, Return, SCHEMA_VERSION, TypeRef};
 use serde_json::{Value, json};
 
 fn method(name: &str, cfg: Option<Cfg>, windows_param: bool, index: Option<usize>) -> Value {
@@ -56,6 +56,7 @@ fn schema() -> Library {
         })
         .collect();
     serde_json::from_value(json!({
+        "metadata": {"version": SCHEMA_VERSION},
         "prefix": "probe",
         "type_registry": {
             "i32": {"kind": {"primitive": {"c_type": "int32_t"}}},
@@ -97,8 +98,19 @@ fn schema() -> Library {
 }
 
 #[test]
+fn rejects_incompatible_schema_versions() {
+    let mut library = schema();
+    for version in ["0.3.1", "99.0.0"] {
+        library.metadata.version = version.into();
+        let error = generate(&library).unwrap_err();
+        assert!(error.contains(version), "{error}");
+        assert!(error.contains(SCHEMA_VERSION), "{error}");
+    }
+}
+
+#[test]
 fn platform_wrappers_keep_platform_guards_in_dynamic_clients() {
-    let source = generate(&schema());
+    let source = generate(&schema()).unwrap();
     assert!(source.contains("#[cfg(windows)]\n#[repr(transparent)]\npub struct WindowsOwner"));
     assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
 }
@@ -112,10 +124,10 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
 
     let baseline = schema();
     let uses = |source: &str| source.matches("ffi::OwnedStr").count();
-    let baseline_uses = uses(&generate(&baseline));
+    let baseline_uses = uses(&generate(&baseline).unwrap());
     let owned: TypeRef = serde_json::from_value(json!({"type": "str", "owned": true})).unwrap();
     let check = |label: &str, library: &Library| {
-        let source = generate(library);
+        let source = generate(library).unwrap();
         assert!(
             uses(&source) > baseline_uses,
             "{label} does not use ffi::OwnedStr"
@@ -166,7 +178,7 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
         &fallible(false, CResultConvention::OutParam),
     );
     // `Option<ffi::OwnedStr>` has no conversion: reject it by name.
-    let source = generate(&fallible(true, CResultConvention::OptionalValueOutParam));
+    let source = generate(&fallible(true, CResultConvention::OptionalValueOutParam)).unwrap();
     assert!(source.contains("ffier: an optional owned string is unsupported"));
     assert!(!source.contains("Box<str>"));
 }

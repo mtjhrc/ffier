@@ -734,6 +734,9 @@ fn build_schema(
         .collect::<syn::Result<_>>()?;
 
     let mut library = ffier_schema::Library {
+        metadata: ffier_schema::Metadata {
+            version: ffier_schema::SCHEMA_VERSION.to_string(),
+        },
         prefix: prefix.to_string(),
         primitives_prefix: primitives_prefix.map(|s| s.to_string()),
         type_registry,

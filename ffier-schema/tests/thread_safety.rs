@@ -1,4 +1,4 @@
-use ffier_schema::{Library, ThreadSafety};
+use ffier_schema::{Library, SCHEMA_VERSION, ThreadSafety};
 use serde_json::json;
 
 #[test]
@@ -16,6 +16,7 @@ fn thread_flags_round_trip_on_all_carriers() {
             flags
         );
         let mut schema = json!({
+            "metadata": {"version": SCHEMA_VERSION},
             "prefix": "ft", "type_registry": {}, "errors": [], "trait_impls": [],
             "exported_types": [{"name": "Widget", "destroy_ffi_name": "ft_widget_destroy",
                 "methods": []}],
