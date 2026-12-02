@@ -9,7 +9,7 @@ use crate::meta::{
     ArrayAccess, MetaBitflags, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData,
     MetaExportable, MetaFreeFunction, MetaImplementable, MetaMethod, MetaMethodContext,
     MetaParamKind, MetaReceiver, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
-    camel_to_snake, camel_to_upper_snake, option_inner_tokens,
+    camel_to_snake, camel_to_upper_snake, option_inner,
 };
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
@@ -32,7 +32,7 @@ pub(super) fn convert_value_struct(
             .map(|field| {
                 Ok(ffier_schema::ValueField {
                     name: field.name.to_string(),
-                    type_ref: r.type_ref_from_tokens(&field.rust_type)?,
+                    type_ref: r.type_ref_from_syn(&field.rust_type)?,
                 })
             })
             .collect::<syn::Result<_>>()?,
@@ -152,11 +152,11 @@ pub(super) fn convert_error(
                             .iter()
                             .map(|field| {
                                 Ok(match field {
-                                    MetaErrorField::Typed {
-                                        rust_type: tokens, ..
-                                    } => ffier_schema::ErrorField::Typed(
-                                        r.type_ref_from_tokens(tokens)?,
-                                    ),
+                                    MetaErrorField::Typed { rust_type, .. } => {
+                                        ffier_schema::ErrorField::Typed(
+                                            r.type_ref_from_syn(rust_type)?,
+                                        )
+                                    }
                                     MetaErrorField::Opaque => ffier_schema::ErrorField::Opaque,
                                 })
                             })
@@ -333,7 +333,7 @@ fn convert_param(
 ) -> syn::Result<ffier_schema::Param> {
     let param_type = match &p.kind {
         MetaParamKind::Regular(tp) => {
-            ffier_schema::ParamType::Regular(r.type_ref_from_tokens(&tp.rust_type)?)
+            ffier_schema::ParamType::Regular(r.type_ref_from_syn(&tp.rust_type)?)
         }
         MetaParamKind::StrSlice => {
             // &[&str] → pointer to FfierBytes array + length.
@@ -356,7 +356,7 @@ fn convert_param(
             // &[T] where T crosses by value → pointer to T array + length.
             // The element may be a primitive or a value struct; both resolve to
             // a by-value C type, so the pointer spelling is the same.
-            let elem_ref = r.type_ref_from_tokens(&tp.rust_type)?;
+            let elem_ref = r.type_ref_from_syn(&tp.rust_type)?;
             let elem_c = ffier_schema::Library::c_type_of_entry(type_registry, &elem_ref.type_name);
             slice_param(
                 &p.name.to_string(),
@@ -382,7 +382,7 @@ fn convert_param(
             // One C parameter. The element ref carries the length and the
             // access, so generators emit `T name[N]` in C and `[T; N]`,
             // `&[T; N]` or `&mut [T; N]` in Rust from the same record.
-            let mut element = r.type_ref_from_tokens(&tp.rust_type)?;
+            let mut element = r.type_ref_from_syn(&tp.rust_type)?;
             if type_registry
                 .get(&element.type_name)
                 .is_some_and(|entry| entry.kind.is_handle())
@@ -454,17 +454,17 @@ fn self_type_ref(meta: &MetaMethod) -> ffier_schema::TypeRef {
 
 fn convert_return(
     ret: &MetaReturn,
-    rust_ret: &TokenStream2,
+    rust_ret: &syn::Type,
     r: &CTypeResolver,
     self_return: Option<ffier_schema::TypeRef>,
     handle_types: &HashSet<String>,
     value_types: &HashSet<String>,
 ) -> syn::Result<ffier_schema::Return> {
     // Schema type refs come from the Rust types, not the bridge types.
-    let type_ref = |tp: &MetaTypePair| r.type_ref_from_tokens(&tp.rust_type);
+    let type_ref = |tp: &MetaTypePair| r.type_ref_from_syn(&tp.rust_type);
     let optional_inner_ref = |tp: &MetaTypePair| {
-        let inner = option_inner_tokens(&tp.rust_type).expect("optional value is an Option");
-        r.type_ref_from_tokens(&inner)
+        let inner = option_inner(&tp.rust_type).expect("optional value is an Option");
+        r.type_ref_from_syn(inner)
     };
     Ok(
         match classify_return(ret, rust_ret, handle_types, value_types) {

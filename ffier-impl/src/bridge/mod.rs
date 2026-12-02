@@ -461,14 +461,11 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             Err(error) => return error.to_compile_error(),
         };
         for field in &meta.fields {
-            let ty: syn::Type = match syn::parse2(field.rust_type.clone()) {
-                Ok(ty) => ty,
-                Err(error) => return error.to_compile_error(),
-            };
+            let ty = &field.rust_type;
             // `[T; N]` is a value; its element must be one too.
-            let value_ty = match crate::types::array_parts(&ty) {
+            let value_ty = match crate::types::array_parts(ty) {
                 Some((elem, _)) => elem,
-                None => &ty,
+                None => ty,
             };
             if matches!(value_ty, syn::Type::Reference(_)) {
                 let struct_name = meta.name.to_string();

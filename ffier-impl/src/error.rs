@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use proc_macro::TokenStream;
-use quote::{ToTokens, format_ident, quote};
+use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, LitStr, parse_macro_input};
 
 use crate::MACRO_COUNTER;
@@ -372,7 +372,7 @@ pub(crate) fn parse_ffier_error_field(
         MetaErrorField::Opaque
     } else {
         MetaErrorField::Typed {
-            rust_type: field.ty.to_token_stream(),
+            rust_type: Box::new(field.ty.clone()),
             bridge_type: ctx.bridge_tokens(&field.ty),
         }
     })
