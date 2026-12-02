@@ -198,11 +198,12 @@ pub enum DispatchMode {
     Vtable,
 }
 
-/// A bridge/rust type pair used in params and return types.
+/// A bridge/rust type pair used in params and return types, parsed once when
+/// the metadata is read.
 #[derive(Clone)]
 pub struct MetaTypePair {
-    pub bridge_type: TokenStream,
-    pub rust_type: TokenStream,
+    pub bridge_type: syn::Type,
+    pub rust_type: syn::Type,
     /// When set, the type comes from a foreign ffier library.
     /// The tokens are the absolute crate path (e.g. `::other_lib`) whose
     /// `__FfierLocalToken` the type's conversion impls use, instead of the
@@ -224,7 +225,8 @@ pub struct MetaMethod {
     pub method_lifetimes: Vec<Ident>,
     pub params: Vec<MetaParam>,
     pub ret: MetaReturn,
-    pub rust_ret: TokenStream,
+    /// The return type as written (`()` for none).
+    pub rust_ret: syn::Type,
     pub context: MetaMethodContext,
     /// `#[cfg(...)]` predicate tokens (e.g. `feature = "x"`). `None` = unconditional.
     pub cfg: Option<TokenStream>,
@@ -448,7 +450,9 @@ pub enum MetaErrorField {
     /// A marshalled field: its type as written, and the definition-site alias
     /// the bridge uses to check that the schema names the same type.
     Typed {
-        rust_type: TokenStream,
+        rust_type: Box<syn::Type>,
+        /// Only emitted, never inspected: the derive writes it with `$crate`
+        /// paths, which parse only once the metadata macro expands.
         bridge_type: TokenStream,
     },
     Opaque,
@@ -543,9 +547,9 @@ pub struct MetaValueStruct {
 
 pub struct MetaValueField {
     pub name: Ident,
-    pub bridge_type: TokenStream,
-    /// Field type tokens, only read by the schema generator.
-    pub rust_type: TokenStream,
+    pub bridge_type: syn::Type,
+    /// The field's type as written, read by the schema generator.
+    pub rust_type: syn::Type,
 }
 
 impl HasPrefix for MetaValueStruct {
@@ -554,13 +558,12 @@ impl HasPrefix for MetaValueStruct {
     }
 }
 
-/// Strip one outer `Option<...>` wrapper from a type token stream.
+/// Strip one outer `Option<...>` wrapper from a type.
 ///
 /// The metadata `bridge_type` for `Result<Option<T>, E>` keeps the `Option`
 /// so the schema can record it; C signatures need the bare `T`.
-pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
-    let ty: syn::Type = syn::parse2(tokens.clone()).ok()?;
-    let syn::Type::Path(path) = &ty else {
+pub fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
         return None;
     };
     let segment = path.path.segments.last()?;
@@ -573,7 +576,7 @@ pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
     let syn::GenericArgument::Type(inner) = args.args.first()? else {
         return None;
     };
-    Some(quote! { #inner })
+    Some(inner)
 }
 
 /// Classify a return type that wraps a registered value struct in `Option`.
@@ -585,17 +588,13 @@ pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
 ///
 /// The input is the *Rust* type: callers that emit code must strip the wrapper
 /// from `bridge_type` instead, so the inner type stays definition-site resolved.
-pub fn option_value_struct_inner(
-    tokens: &TokenStream,
+pub fn option_value_struct_inner<'a>(
+    ty: &'a syn::Type,
     value_names: &std::collections::HashSet<String>,
-) -> Option<TokenStream> {
-    let inner = option_inner_tokens(tokens)?;
-    let ty: syn::Type = syn::parse2(inner).ok()?;
-    let syn::Type::Path(path) = &ty else {
-        return None;
-    };
-    let name = path.path.segments.last()?.ident.to_string();
-    value_names.contains(&name).then(|| quote! { #ty })
+) -> Option<&'a syn::Type> {
+    let inner = option_inner(ty)?;
+    let name = type_last_name(inner)?;
+    value_names.contains(&name).then_some(inner)
 }
 
 // ---------------------------------------------------------------------------
@@ -711,6 +710,13 @@ fn parse_comma(input: ParseStream) -> syn::Result<()> {
 }
 
 fn parse_parenthesized_tokens(input: ParseStream) -> syn::Result<TokenStream> {
+    let content;
+    syn::parenthesized!(content in input);
+    content.parse()
+}
+
+/// A parenthesized type, parsed once here so every consumer gets a `syn::Type`.
+fn parse_parenthesized_type(input: ParseStream) -> syn::Result<syn::Type> {
     let content;
     syn::parenthesized!(content in input);
     content.parse()
@@ -970,7 +976,7 @@ impl syn::parse::Parse for MetaMethod {
         parse_comma(input)?;
 
         expect_key(input, "rust_ret")?;
-        let rust_ret = parse_parenthesized_tokens(input)?;
+        let rust_ret = parse_parenthesized_type(input)?;
         parse_comma(input)?;
 
         // Optional: cfg = (predicate tokens),
@@ -1008,10 +1014,10 @@ impl syn::parse::Parse for MetaMethod {
 /// Parse `bridge_type = (...), rust_type = (...), [foreign_crate = (...),] [foreign_c_name = (...),]` type pair.
 fn parse_type_pair(input: ParseStream) -> syn::Result<MetaTypePair> {
     expect_key(input, "bridge_type")?;
-    let bridge_type = parse_parenthesized_tokens(input)?;
+    let bridge_type = parse_parenthesized_type(input)?;
     parse_comma(input)?;
     expect_key(input, "rust_type")?;
-    let rust_type = parse_parenthesized_tokens(input)?;
+    let rust_type = parse_parenthesized_type(input)?;
     parse_comma(input)?;
     // Optional: foreign_crate = (tokens),
     let foreign_crate = if input.peek(Ident)
@@ -1339,7 +1345,7 @@ impl syn::parse::Parse for MetaErrorField {
                 let content;
                 syn::parenthesized!(content in input);
                 expect_key(&content, "rust_type")?;
-                let rust_type = parse_parenthesized_tokens(&content)?;
+                let rust_type = Box::new(parse_parenthesized_type(&content)?);
                 parse_comma(&content)?;
                 expect_key(&content, "bridge_type")?;
                 let bridge_type = parse_parenthesized_tokens(&content)?;
@@ -1506,10 +1512,10 @@ impl syn::parse::Parse for MetaValueStruct {
             let field_name: Ident = inner.parse()?;
             parse_comma(&inner)?;
             expect_key(&inner, "bridge_type")?;
-            let bridge_type = parse_parenthesized_tokens(&inner)?;
+            let bridge_type = parse_parenthesized_type(&inner)?;
             parse_comma(&inner)?;
             expect_key(&inner, "rust_type")?;
-            let rust_type = parse_parenthesized_tokens(&inner)?;
+            let rust_type = parse_parenthesized_type(&inner)?;
             parse_comma(&inner)?;
             Ok(MetaValueField {
                 name: field_name,
@@ -1765,33 +1771,26 @@ pub fn type_last_name(ty: &syn::Type) -> Option<String> {
     }
 }
 
-/// Extract the `Ok` type from `Result<OkType, ErrType>` tokens.
-///
-/// If the tokens don't parse as a `Result<...>`, returns the input unchanged.
-pub fn extract_result_ok_type(tokens: &TokenStream) -> TokenStream {
-    if let Ok(ty) = syn::parse2::<syn::Type>(tokens.clone())
-        && let syn::Type::Path(tp) = &ty
+/// The `Ok` type of a `Result<OkType, ErrType>`, or the type itself.
+fn result_ok_type(ty: &syn::Type) -> &syn::Type {
+    if let syn::Type::Path(tp) = ty
         && let Some(last) = tp.path.segments.last()
         && last.ident == "Result"
         && let syn::PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(syn::GenericArgument::Type(ok_ty)) = args.args.first()
     {
-        return quote! { #ok_ty };
+        return ok_ty;
     }
-    tokens.clone()
+    ty
 }
 
 /// Check if a `Result<T, E>` return type has an `Ok` type that is a handle,
-/// using the original Rust return type tokens (not aliased `bridge_type`).
+/// using the original Rust return type (not the aliased `bridge_type`).
 pub fn is_result_ok_handle(
-    rust_ret: &TokenStream,
+    rust_ret: &syn::Type,
     handle_names: &std::collections::HashSet<String>,
 ) -> bool {
-    let ok_tokens = extract_result_ok_type(rust_ret);
-    let Ok(ok_ty) = syn::parse2::<syn::Type>(ok_tokens) else {
-        return false;
-    };
-    type_last_name(&ok_ty)
+    type_last_name(result_ok_type(rust_ret))
         .map(|name| name == "Self" || handle_names.contains(&name))
         .unwrap_or(false)
 }

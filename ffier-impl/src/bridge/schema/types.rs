@@ -243,18 +243,6 @@ impl CTypeResolver {
             array_len: None,
         }
     }
-
-    /// Build a `TypeRef` from a `proc_macro2::TokenStream` by parsing it
-    /// as a `syn::Type` first. This is the primary entry point for converting
-    /// metadata type tokens to schema type references.
-    pub(super) fn type_ref_from_tokens(
-        &self,
-        tokens: &proc_macro2::TokenStream,
-    ) -> syn::Result<ffier_schema::TypeRef> {
-        let ty: syn::Type = syn::parse2(tokens.clone())
-            .unwrap_or_else(|e| panic!("failed to parse type tokens `{tokens}`: {e}"));
-        self.type_ref_from_syn(&ty)
-    }
 }
 
 /// Diagnostic for a Rust type that has no schema representation.
