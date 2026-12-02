@@ -37,7 +37,7 @@ fn default_dispatch_preserves_trait_names_ending_in_vtable() {
         let mut output = String::new();
         emit_default_dispatch_body(&mut output, method, &library, &library.traits[0], 1, 0);
         assert!(output.contains(&format!("__ffier_vtable_{name}::<Self>()")));
-        assert!(output.contains(&format!("&'static {vtable}")));
+        assert!(output.contains(&format!("&'static ffi::{vtable}")));
         assert!(!output.contains("__ffier_vtable_Screen::<Self>()"));
     }
 }

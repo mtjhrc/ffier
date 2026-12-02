@@ -109,13 +109,29 @@ fn rejects_incompatible_schema_versions() {
 }
 
 #[test]
+fn raw_bindings_and_loading_have_separate_namespaces() {
+    let source = generate(&schema()).unwrap();
+    let (api, modules) = source.split_once("\npub mod ffi {").unwrap();
+    let (raw, loader) = modules.split_once("\npub mod ffier {").unwrap();
+
+    assert!(api.contains("pub fn windows_free("));
+    assert!(!api.contains("fn probe_windows_free("));
+    assert!(raw.contains("pub fn probe_windows_free("));
+    assert!(raw.contains("pub unsafe fn probe_windows_free("));
+    assert!(raw.contains("pub struct CallbackVtable"));
+    assert!(!raw.contains("pub enum Symbol"));
+    assert!(loader.contains("pub enum Symbol"));
+    assert!(loader.contains("pub fn require("));
+}
+
+#[test]
 fn platform_wrappers_keep_platform_guards_in_dynamic_clients() {
     let source = generate(&schema()).unwrap();
     assert!(source.contains("#[cfg(windows)]\npub struct WindowsOwner"));
     assert!(source.contains("#[cfg(windows)]\npub trait WindowsCallback"));
 }
 
-/// A string the library allocated crosses as `ffi::OwnedStr`, which frees it
+/// A string the library allocated crosses as `ffier::OwnedStr`, which frees it
 /// through the library: the client never rebuilds a `Box<str>` its own
 /// allocator would free.
 #[test]
@@ -123,14 +139,14 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
     type Change = fn(&mut Library, TypeRef);
 
     let baseline = schema();
-    let uses = |source: &str| source.matches("ffi::OwnedStr").count();
+    let uses = |source: &str| source.matches("ffier::OwnedStr").count();
     let baseline_uses = uses(&generate(&baseline).unwrap());
     let owned: TypeRef = serde_json::from_value(json!({"type": "str", "owned": true})).unwrap();
     let check = |label: &str, library: &Library| {
         let source = generate(library).unwrap();
         assert!(
             uses(&source) > baseline_uses,
-            "{label} does not use ffi::OwnedStr"
+            "{label} does not use ffier::OwnedStr"
         );
         assert!(!source.contains("Box<str>"), "{label} still emits Box<str>");
         assert!(
@@ -177,7 +193,7 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
         "fallible return",
         &fallible(false, CResultConvention::OutParam),
     );
-    // `Option<ffi::OwnedStr>` has no conversion: reject it by name.
+    // `Option<ffier::OwnedStr>` has no conversion: reject it by name.
     let source = generate(&fallible(true, CResultConvention::OptionalValueOutParam)).unwrap();
     assert!(source.contains("ffier: an optional owned string is unsupported"));
     assert!(!source.contains("Box<str>"));

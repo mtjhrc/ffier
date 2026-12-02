@@ -6,17 +6,17 @@ use ffier_schema::{FreeFunction, Library};
 
 use crate::calls::emit_call_body;
 use crate::cfg::emit_cfg_attr;
-use crate::ffi::{SymbolInfo, emit_extern_fns, extern_fn_from_free};
+use crate::ffi::{RawBindings, emit_extern_fns, extern_fn_from_free};
 use crate::signature::{emit_doc_attrs, format_param_sig, lifetime_generics, plain_return_type};
 
 pub(crate) fn emit_free_function(
     out: &mut String,
     f: &FreeFunction,
     lib: &Library,
-    symbols: &mut Vec<SymbolInfo>,
+    raw: &mut RawBindings,
 ) {
     // Extern declaration
-    emit_extern_fns(out, &[extern_fn_from_free(f, lib)], None, symbols);
+    emit_extern_fns(raw, &[extern_fn_from_free(f, lib)], None);
 
     emit_cfg_attr(out, f.cfg.as_ref());
     emit_doc_attrs(out, &f.doc, "");
