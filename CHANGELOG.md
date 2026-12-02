@@ -37,6 +37,9 @@
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
 - A callback may report a payload-free error as its result constant alone.
+- Accept `Box<Path>`, freed with the new `{prefix}_path_free` (dropping
+  `ffier::OwnedPath` in Rust clients), and the Windows builtin
+  `ffier::builtins::path_from_wide`.
 - Accept slices of value structs, enums and bitflags.
 - Accept fixed-size arrays as value-struct fields and as parameters, borrowed
   or owned.

@@ -2087,6 +2087,19 @@ pub fn str_append(text: Box<str>, suffix: &str) -> Box<str> {
     format!("{text}{suffix}").into()
 }
 
+/// Return an owned path; the caller frees it through this library.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn path_owned(text: &str) -> Box<std::path::Path> {
+    std::path::Path::new(text).into()
+}
+
+/// Take back an owned path this library returned.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[allow(clippy::boxed_local)] // Taking the owned value back is the point.
+pub fn path_owned_len(path: Box<std::path::Path>) -> usize {
+    path.as_os_str().len()
+}
+
 /// Sum a fixed-size array of scalars passed by value.
 #[cfg_attr(feature = "ffi", ffier::export)]
 pub fn sum_triple(values: [u32; 3]) -> u32 {
@@ -2550,6 +2563,8 @@ ffier::library_definition!("ft", library_tag = 1,
     fn clone_fd,
     fn str_owned,
     fn str_append,
+    fn path_owned,
+    fn path_owned_len,
     fn sum_triple,
     fn sum_captured_elements,
     fn sum_captured_array,

@@ -7,8 +7,8 @@ mod ffi_type;
 pub use ffi_type::{
     ClientHandle, FfiBorrow, FfiErrorPayload, FfiHandle, FfiTransparent, FfiType, FromC, IntoC,
     NativeHandle, ffier_array_from_c, ffier_array_into_c, ffier_array_ptr, ffier_array_ptr_mut,
-    ffier_array_ref, ffier_array_ref_mut, ffier_assert_transparent, ffier_slice_c,
-    ffier_slice_rust,
+    ffier_array_ref, ffier_array_ref_mut, ffier_assert_transparent, ffier_free_bytes,
+    ffier_slice_c, ffier_slice_rust,
 };
 
 /// Callback handle retaining its owned value (`Box<T>`) or borrow type.
