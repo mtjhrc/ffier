@@ -17,6 +17,7 @@ mod builtins;
 mod dispatch;
 mod errors;
 mod export;
+mod function;
 mod generate_bridge;
 mod params;
 mod returns;
@@ -26,7 +27,7 @@ mod signature;
 pub(super) use generate_bridge::generate_bridge;
 
 use builtins::generate_owned_free;
-use dispatch::{ErrorInfo, ErrorMap, TraitMap, build_trait_map, generate_self_dispatch_bridge};
+use dispatch::{ErrorInfo, ErrorMap, build_trait_map, generate_self_dispatch_bridge};
 use errors::{
     generate_error_bridge, generate_error_factory, generate_error_getters, generate_strerror_bridge,
 };
@@ -34,6 +35,7 @@ use export::{
     generate_exportable_bridge, generate_free_fn_bridge, generate_implementable_bridge,
     generate_trait_impl_bridge,
 };
+use function::Bridge;
 use schema::{TypeChecks, emit_json};
 
 /// Wrap a multi-item token stream in `#[cfg(PRED)] const _: () = { ... };`
@@ -46,14 +48,8 @@ fn wrap_cfg(cfg_attr: Option<TokenStream2>, code: TokenStream2) -> TokenStream2 
     }
 }
 
-fn generate_one(
-    item: TokenStream2,
-    trait_map: &TraitMap,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    lib_crate: &TokenStream2,
-) -> TokenStream2 {
+fn generate_one(item: TokenStream2, bridge: &Bridge) -> TokenStream2 {
+    let lib_crate = bridge.lib_crate;
     let tag = peek_meta_tag(&item);
     match tag.as_str() {
         "exported_impl" => {
@@ -62,14 +58,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_exportable_bridge(
-                meta,
-                trait_map,
-                error_map,
-                handle_types,
-                value_types,
-                lib_crate,
-            );
+            let code = generate_exportable_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         "exported_error" => {
@@ -94,14 +83,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_trait_impl_bridge(
-                meta,
-                trait_map,
-                error_map,
-                handle_types,
-                value_types,
-                lib_crate,
-            );
+            let code = generate_trait_impl_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         "exported_enum" | "exported_bitflags" | "exported_value" => {
@@ -115,14 +97,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_free_fn_bridge(
-                meta,
-                error_map,
-                handle_types,
-                value_types,
-                trait_map,
-                lib_crate,
-            );
+            let code = generate_free_fn_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         _ => {
@@ -641,6 +616,13 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     };
 
     // Pass 2: Generate bridge code for each item in sorted order
+    let bridge = Bridge {
+        trait_map: &trait_map,
+        error_map: &error_map,
+        handle_types: &handle_types,
+        value_types: &value_types,
+        lib_crate: &lib_crate,
+    };
     let mut all_code = Vec::new();
 
     for item in errors
@@ -653,14 +635,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         .chain(value_structs.iter())
         .chain(free_fns.iter())
     {
-        all_code.push(generate_one(
-            item.clone(),
-            &trait_map,
-            &error_map,
-            &handle_types,
-            &value_types,
-            &lib_crate,
-        ));
+        all_code.push(generate_one(item.clone(), &bridge));
     }
 
     // Debug utility: exported function to inspect a handle's type tag and name.
@@ -729,16 +704,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     for (trait_name, info) in &trait_map {
         if let Some(impl_info) = &info.implementable {
             let cfg_attr = cfg_predicate_attr(impl_info.cfg_predicate.as_ref());
-            let code = generate_self_dispatch_bridge(
-                trait_name,
-                info,
-                &first_prefix,
-                &trait_map,
-                &error_map,
-                &handle_types,
-                &value_types,
-                &lib_crate,
-            );
+            let code = generate_self_dispatch_bridge(trait_name, info, &first_prefix, &bridge);
             all_code.push(wrap_cfg(cfg_attr, code));
         }
     }
