@@ -1,7 +1,5 @@
 //! Emit bridges for exported types, free functions, and trait implementations.
 
-use std::collections::HashSet;
-
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
@@ -10,19 +8,11 @@ use crate::meta::{
     camel_to_snake,
 };
 
-use super::dispatch::{ErrorMap, TraitMap, wrap_concrete_dispatch};
-use super::params::{borrow_from_handle, convert_params};
-use super::returns::wrap_return;
-use super::signature::c_signature_for_method;
+use super::function::Bridge;
+use super::params::borrow_from_handle;
 
-pub(super) fn generate_exportable_bridge(
-    meta: MetaExportable,
-    trait_map: &TraitMap,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    lib_crate: &TokenStream2,
-) -> TokenStream2 {
+pub(super) fn generate_exportable_bridge(meta: MetaExportable, bridge: &Bridge) -> TokenStream2 {
+    let lib_crate = bridge.lib_crate;
     let struct_path = &meta.struct_path;
     let struct_name = &meta.struct_name.to_string();
     let fn_pfx = meta.fn_pfx();
@@ -34,7 +24,6 @@ pub(super) fn generate_exportable_bridge(
     // Method FFI functions
     for m in &meta.methods {
         let ffi_name_str = format!("{}{}", fn_pfx, m.ffi_name());
-        let ffi_name = format_ident!("{}", ffi_name_str);
         let method_name = &m.name;
 
         let has_receiver = m.receiver != MetaReceiver::None;
@@ -42,8 +31,10 @@ pub(super) fn generate_exportable_bridge(
         let is_by_value = m.receiver == MetaReceiver::Value;
         let replaces_self = m.returns_self() && is_by_value;
 
-        // Single source of truth: the extern "C" fn signature.
-        let c_sig = c_signature_for_method(m, &meta.prefix, handle_types, value_types, lib_crate);
+        let bf = match bridge.method(m, &meta.prefix, &ffi_name_str) {
+            Ok(bf) => bf,
+            Err(err) => return err,
+        };
 
         // Self access via borrow/consume (instance methods only).
         //
@@ -86,72 +77,20 @@ pub(super) fn generate_exportable_bridge(
                     ffier::ffier_handle_borrow::<#struct_path>(handle, __expected)
                 }
             };
-            Some(quote! { #deref_slot #type_assert let obj = unsafe { #cast }; })
+            quote! { #deref_slot #type_assert let obj = unsafe { #cast }; }
         } else {
-            None
+            quote! {}
         };
 
-        // Shared param conversion + impl Trait dispatch.
-        let cp = match convert_params(
-            &m.params,
-            &c_sig,
-            &ffi_name_str,
-            trait_map,
-            handle_types,
-            lib_crate,
-        ) {
-            Ok(cp) => cp,
-            Err(err) => return err,
-        };
-        let converted_args = &cp.converted_args;
-        let pre_bindings = &cp.pre_bindings;
-        let vtable_pre_bindings = &cp.vtable_pre_bindings;
-
-        // Build the method call expression
-        let base_method_call = if has_receiver {
-            quote! { obj.#method_name(#(#converted_args),*) }
+        let args = bf.args();
+        let call = if has_receiver {
+            quote! { obj.#method_name(#(#args),*) }
         } else {
-            quote! { <#struct_path>::#method_name(#(#converted_args),*) }
+            quote! { <#struct_path>::#method_name(#(#args),*) }
         };
-
-        let method_call = wrap_concrete_dispatch(
-            base_method_call,
-            &cp.concrete_dispatch_params,
-            &ffi_name_str,
-            lib_crate,
-        );
-
-        // Extern fn signature from c_sig (shared across all return variants)
-        let sig_names: Vec<_> = c_sig.params.iter().map(|p| &p.name).collect();
-        let sig_types: Vec<_> = c_sig.params.iter().map(|p| &p.c_type).collect();
-        let sig_ret = &c_sig.ret;
-
         // A returned Self replacing a by-value receiver is written back.
-        let replaced_self = replaces_self.then_some(struct_path);
-        let return_body = wrap_return(
-            method_call,
-            &m.ret,
-            &m.rust_ret,
-            handle_types,
-            value_types,
-            error_map,
-            replaced_self,
-            lib_crate,
-        );
-
-        let cfg_attr = m.cfg_attr();
-        ffi_fns.push(quote! {
-            #cfg_attr
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn #ffi_name(
-                #(#sig_names: #sig_types),*
-            ) #sig_ret {
-                #obj_binding
-                #(#vtable_pre_bindings)*
-                #(#pre_bindings)*
-                #return_body
-            }
-        });
+        let body = bf.returning(call, replaces_self.then_some(struct_path));
+        ffi_fns.push(bf.emit(obj_binding, body));
     }
 
     // destroy function
@@ -182,78 +121,22 @@ pub(super) fn generate_exportable_bridge(
     }
 }
 
-pub(super) fn generate_free_fn_bridge(
-    meta: MetaFreeFunction,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    trait_map: &TraitMap,
-    lib_crate: &TokenStream2,
-) -> TokenStream2 {
+pub(super) fn generate_free_fn_bridge(meta: MetaFreeFunction, bridge: &Bridge) -> TokenStream2 {
     let fn_path = &meta.fn_path;
-    let fn_pfx = meta.fn_pfx();
+    let ffi_name = format!("{}{}", meta.fn_pfx(), meta.ffi_name);
 
     meta.methods
         .iter()
         .map(|m| {
-            let ffi_name_str = format!("{}{}", fn_pfx, meta.ffi_name);
-            let ffi_name = format_ident!("{}", ffi_name_str);
-
-            // Use the same signature builder as methods.
-            let c_sig =
-                c_signature_for_method(m, &meta.prefix, handle_types, value_types, lib_crate);
-
-            // Shared param conversion + impl Trait dispatch.
-            let cp = match convert_params(
-                &m.params,
-                &c_sig,
-                &ffi_name_str,
-                trait_map,
-                handle_types,
-                lib_crate,
-            ) {
-                Ok(cp) => cp,
+            let bf = match bridge.method(m, &meta.prefix, &ffi_name) {
+                Ok(bf) => bf,
                 Err(err) => return err,
             };
-
-            let converted_args = &cp.converted_args;
-            let base_method_call = quote! { #fn_path(#(#converted_args),*) };
-            let method_call = wrap_concrete_dispatch(
-                base_method_call,
-                &cp.concrete_dispatch_params,
-                &ffi_name_str,
-                lib_crate,
-            );
-
-            let sig_names: Vec<_> = c_sig.params.iter().map(|p| &p.name).collect();
-            let sig_types: Vec<_> = c_sig.params.iter().map(|p| &p.c_type).collect();
-            let sig_ret = &c_sig.ret;
-            let pre_bindings = &cp.pre_bindings;
-            let vtable_pre_bindings = &cp.vtable_pre_bindings;
-
-            let return_body = wrap_return(
-                method_call,
-                &m.ret,
-                &m.rust_ret,
-                handle_types,
-                value_types,
-                error_map,
-                None,
-                lib_crate,
-            );
-
-            let cfg_attr = m.cfg_attr();
-            quote! {
-                #cfg_attr
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn #ffi_name(
-                    #(#sig_names: #sig_types),*
-                ) #sig_ret {
-                    #(#vtable_pre_bindings)*
-                    #(#pre_bindings)*
-                    #return_body
-                }
-            }
+            let args = bf.args();
+            bf.emit(
+                quote! {},
+                bf.returning(quote! { #fn_path(#(#args),*) }, None),
+            )
         })
         .collect()
 }
@@ -267,14 +150,7 @@ pub(super) fn generate_implementable_bridge(
     quote! {}
 }
 
-pub(super) fn generate_trait_impl_bridge(
-    meta: MetaTraitImpl,
-    trait_map: &TraitMap,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    lib_crate: &TokenStream2,
-) -> TokenStream2 {
+pub(super) fn generate_trait_impl_bridge(meta: MetaTraitImpl, bridge: &Bridge) -> TokenStream2 {
     let struct_path = &meta.struct_path;
     let trait_path = &meta.trait_path;
     let fn_pfx = meta.fn_pfx();
@@ -294,61 +170,16 @@ pub(super) fn generate_trait_impl_bridge(
 
     for m in &meta.methods {
         let method_name = &m.name;
-        let ffi_name_str = format!("{fn_pfx}{struct_snake}_{method_name}");
-        let ffi_name = format_ident!("{ffi_name_str}");
-
-        // Use shared signature builder + return wrapper
-        let c_sig = c_signature_for_method(m, &meta.prefix, handle_types, value_types, lib_crate);
-        let sig_names: Vec<_> = c_sig.params.iter().map(|p| &p.name).collect();
-        let sig_types: Vec<_> = c_sig.params.iter().map(|p| &p.c_type).collect();
-        let sig_ret = &c_sig.ret;
-
-        // Shared param conversion
-        let cp = match convert_params(
-            &m.params,
-            &c_sig,
-            &ffi_name_str,
-            trait_map,
-            handle_types,
-            lib_crate,
-        ) {
-            Ok(cp) => cp,
+        let ffi_name = format!("{fn_pfx}{struct_snake}_{method_name}");
+        let bf = match bridge.method(m, &meta.prefix, &ffi_name) {
+            Ok(bf) => bf,
             Err(err) => return err,
         };
-        let converted_args = &cp.converted_args;
-
-        let borrow = borrow_from_handle(&quote! { #struct_path }, m.is_mut(), lib_crate);
-        let base_call = quote! { { #borrow <#struct_path as #trait_path>::#method_name(obj, #(#converted_args),*) } };
-        let call_expr = wrap_concrete_dispatch(
-            base_call,
-            &cp.concrete_dispatch_params,
-            &ffi_name_str,
-            lib_crate,
-        );
-
-        let return_body = wrap_return(
-            call_expr,
-            &m.ret,
-            &m.rust_ret,
-            handle_types,
-            value_types,
-            error_map,
-            None,
-            lib_crate,
-        );
-
-        let pre_bindings = &cp.pre_bindings;
-        let vtable_pre_bindings = &cp.vtable_pre_bindings;
-        let cfg_attr = m.cfg_attr();
-        bridge_fns.push(quote! {
-            #cfg_attr
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn #ffi_name(#(#sig_names: #sig_types),*) #sig_ret {
-                #(#vtable_pre_bindings)*
-                #(#pre_bindings)*
-                #return_body
-            }
-        });
+        let args = bf.args();
+        let borrow = borrow_from_handle(&quote! { #struct_path }, m.is_mut(), bridge.lib_crate);
+        let call =
+            quote! { { #borrow <#struct_path as #trait_path>::#method_name(obj, #(#args),*) } };
+        bridge_fns.push(bf.emit(quote! {}, bf.returning(call, None)));
     }
 
     quote! {
