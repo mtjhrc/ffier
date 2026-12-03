@@ -1,4 +1,4 @@
-//! expected-error: ffier: associated type `Factory::Instance` supports one exported trait bound, plus Send, Sync and 'static
+//! expected-error: ffier: associated type `Factory::Instance` supports one exported trait bound, plus 'static
 
 #[ffier::export]
 pub trait Screen {

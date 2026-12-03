@@ -11,6 +11,7 @@ use crate::{
     MACRO_COUNTER,
     alias::AliasContext,
     attrs::{parse_ffier_method_attrs, strip_ffier_attrs},
+    cfg::{combine_cfg_predicates, extract_cfg_predicates},
     meta::camel_to_snake,
     signature::{
         MethodInfo, MethodMetaKind, ParamInfo, emit_method_meta, parse_method_sig,
@@ -94,17 +95,20 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
     let mut ctx = AliasContext::new(helper_mod_name.clone());
 
     // An exported method returns the bound type itself, not `Self::X`.
-    let associated_types: Vec<(syn::Ident, Type)> = input
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            ImplItem::Type(ty) => Some((ty.ident.clone(), ty.ty.clone())),
-            _ => None,
-        })
-        .collect();
-    let associated_meta = associated_types
-        .iter()
-        .map(|(name, ty)| quote! { (#name, (#ty)) });
+    let mut associated_types: Vec<(syn::Ident, Type)> = Vec::new();
+    let mut associated_meta = Vec::new();
+    for item in &input.items {
+        let ImplItem::Type(ty) = item else {
+            continue;
+        };
+        let cfg = match extract_cfg_predicates(&ty.attrs) {
+            Ok(predicates) => combine_cfg_predicates(&predicates),
+            Err(e) => return e.to_compile_error().into(),
+        };
+        let (name, bound_ty) = (&ty.ident, &ty.ty);
+        associated_meta.push(quote! { (#name, (#bound_ty), (#cfg)) });
+        associated_types.push((name.clone(), bound_ty.clone()));
+    }
 
     // Extract methods, skipping any marked with #[ffier(skip)].
     let methods: Vec<MethodInfo> = {

@@ -231,6 +231,16 @@ pub struct MetaAssociatedType {
     pub bound: Ident,
     /// Declared with a `'static` bound.
     pub requires_static: bool,
+    /// `#[cfg(...)]` predicate of the type. `None` = unconditional.
+    pub cfg_predicate: Option<TokenStream>,
+}
+
+/// `type {name} = {ty};` in an exported trait impl.
+pub struct MetaAssociatedTypeBinding {
+    pub name: Ident,
+    pub ty: syn::Type,
+    /// `#[cfg(...)]` predicate of the binding. `None` = unconditional.
+    pub cfg_predicate: Option<TokenStream>,
 }
 
 pub struct MetaMethod {
@@ -686,7 +696,7 @@ pub struct MetaTraitImpl {
     /// in generated impl blocks — only the struct's own lifetimes, not the impl block's.
     pub struct_lifetime_args: Vec<String>,
     /// `type X = T;` items of the impl, as written.
-    pub associated_types: Vec<(Ident, syn::Type)>,
+    pub associated_types: Vec<MetaAssociatedTypeBinding>,
     pub methods: Vec<MetaMethod>,
     /// `#[cfg(...)]` predicate for the entire trait impl. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -770,6 +780,16 @@ fn parse_optional_cfg_predicate(input: ParseStream) -> syn::Result<Option<TokenS
         }
     }
     Ok(None)
+}
+
+/// Parse a `(predicate tokens)` group, empty for an unconditional item.
+fn parse_optional_parenthesized_cfg(input: ParseStream) -> syn::Result<Option<TokenStream>> {
+    let tokens = parse_parenthesized_tokens(input)?;
+    if tokens.is_empty() {
+        return Ok(None);
+    }
+    crate::cfg::from_tokens(&tokens)?;
+    Ok(Some(tokens))
 }
 
 /// Parse a comma-separated list inside the given delimiter.
@@ -1613,10 +1633,13 @@ impl syn::parse::Parse for MetaImplementable {
             let bound: Ident = content.parse()?;
             content.parse::<Token![,]>()?;
             let requires_static = parse_bool(&content)?;
+            content.parse::<Token![,]>()?;
+            let cfg_predicate = parse_optional_parenthesized_cfg(&content)?;
             Ok(MetaAssociatedType {
                 name,
                 bound,
                 requires_static,
+                cfg_predicate,
             })
         })?;
         parse_comma(input)?;
@@ -1743,7 +1766,13 @@ impl syn::parse::Parse for MetaTraitImpl {
             let name: Ident = content.parse()?;
             content.parse::<Token![,]>()?;
             let ty = parse_parenthesized_type(&content)?;
-            Ok((name, ty))
+            content.parse::<Token![,]>()?;
+            let cfg_predicate = parse_optional_parenthesized_cfg(&content)?;
+            Ok(MetaAssociatedTypeBinding {
+                name,
+                ty,
+                cfg_predicate,
+            })
         })?;
         parse_comma(input)?;
 

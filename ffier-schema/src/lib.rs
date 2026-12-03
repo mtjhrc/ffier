@@ -1039,6 +1039,9 @@ pub struct AssociatedType {
     /// The type is declared `'static`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_static: bool,
+    /// Conditional compilation predicate gating this type. `None` = unconditional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<Cfg>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1076,6 +1079,9 @@ pub struct AssociatedTypeBinding {
     pub name: String,
     #[serde(flatten)]
     pub type_ref: TypeRef,
+    /// Conditional compilation predicate gating this binding. `None` = unconditional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<Cfg>,
 }
 
 // ---------------------------------------------------------------------------

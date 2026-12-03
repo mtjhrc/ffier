@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use api::{Screen, ScreenFactory};
+use api::{Inventory, Screen, ScreenFactory};
 
 /// A Rust screen that doubles what it draws.
 struct Doubler {
@@ -86,6 +86,13 @@ fn library_factory_makes_library_screens() {
     assert_eq!(board.primary().draw(5), 15);
     assert_eq!(board.create(1).unwrap().draw(5), 20);
     assert!(matches!(board.create(2), Err(api::TestError::InvalidInput())));
+}
+
+#[test]
+fn unexported_trait_impl_binds_its_associated_type() {
+    init();
+    let total: <api::Board as Inventory>::Count = api::Board::new(4, 1).total();
+    assert_eq!(total, 4);
 }
 
 #[test]

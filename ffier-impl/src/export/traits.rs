@@ -118,17 +118,21 @@ struct AssociatedType {
     name: syn::Ident,
     bound: syn::Ident,
     requires_static: bool,
+    /// The type's `#[cfg(...)]` predicate.
+    cfg: Option<proc_macro2::TokenStream>,
 }
 
 impl AssociatedType {
-    /// `(name, bound, requires_static)`, the metadata form.
+    /// `(name, bound, requires_static, (cfg))`, the metadata form. The cfg
+    /// group is empty for an unconditional type.
     fn meta_tokens(&self) -> proc_macro2::TokenStream {
         let Self {
             name,
             bound,
             requires_static,
+            cfg,
         } = self;
-        quote! { (#name, #bound, #requires_static) }
+        quote! { (#name, #bound, #requires_static, (#cfg)) }
     }
 }
 
@@ -158,10 +162,15 @@ fn parse_associated_types(trait_item: &ItemTrait) -> syn::Result<Vec<AssociatedT
         let mut requires_static = false;
         for item_bound in &ty.bounds {
             match item_bound {
-                // The bound trait's own supertraits already decide whether
-                // its handles are Send or Sync, and Rust checks this bound in
-                // every impl, so there is nothing to record.
-                _ if thread_safety_bound(item_bound).is_some() => {}
+                _ if thread_safety_bound(item_bound).is_some() => {
+                    return Err(syn::Error::new_spanned(
+                        item_bound,
+                        format!(
+                            "ffier: associated type `{trait_name}::{name}` cannot add Send or \
+                             Sync; declare Send/Sync on the bound trait"
+                        ),
+                    ));
+                }
                 TypeParamBound::Lifetime(lifetime) if lifetime.ident == "static" => {
                     requires_static = true;
                 }
@@ -182,7 +191,7 @@ fn parse_associated_types(trait_item: &ItemTrait) -> syn::Result<Vec<AssociatedT
                         other,
                         format!(
                             "ffier: associated type `{trait_name}::{name}` supports one \
-                             exported trait bound, plus Send, Sync and 'static"
+                             exported trait bound, plus 'static"
                         ),
                     ));
                 }
@@ -201,6 +210,7 @@ fn parse_associated_types(trait_item: &ItemTrait) -> syn::Result<Vec<AssociatedT
             name: name.clone(),
             bound,
             requires_static,
+            cfg: combine_cfg_predicates(&extract_cfg_predicates(&ty.attrs)?),
         });
     }
     Ok(associated)

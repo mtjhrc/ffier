@@ -318,7 +318,8 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         else {
             continue;
         };
-        for (name, ty) in &meta.associated_types {
+        for binding in &meta.associated_types {
+            let (name, ty) = (&binding.name, &binding.ty);
             let Some(associated) = implementable
                 .associated_types
                 .iter()

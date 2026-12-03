@@ -201,6 +201,7 @@ pub(super) fn convert_implementable(
                 name: a.name.to_string(),
                 bound: a.bound.to_string(),
                 requires_static: a.requires_static,
+                cfg: cfg_to_schema(a.cfg_predicate.as_ref()),
             })
             .collect(),
         cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
@@ -228,10 +229,11 @@ pub(super) fn convert_trait_impl(
         associated_types: meta
             .associated_types
             .iter()
-            .map(|(name, ty)| {
+            .map(|binding| {
                 Ok(ffier_schema::AssociatedTypeBinding {
-                    name: name.to_string(),
-                    type_ref: r.type_ref_from_syn(ty)?,
+                    name: binding.name.to_string(),
+                    type_ref: r.type_ref_from_syn(&binding.ty)?,
+                    cfg: cfg_to_schema(binding.cfg_predicate.as_ref()),
                 })
             })
             .collect::<syn::Result<_>>()?,

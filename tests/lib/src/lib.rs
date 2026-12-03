@@ -29,10 +29,12 @@ mod thread_tests {
 }
 
 mod associated;
+pub use associated::Inventory;
 #[cfg(feature = "ffi")]
 #[doc(hidden)]
 pub use associated::{
-    __ffier_meta_Screen_for_Panel, __ffier_meta_ScreenFactory_for_Board,
+    __ffier_meta_Inventory_for_Board, __ffier_meta_Screen_for_Panel,
+    __ffier_meta_ScreenFactory_for_Board, _ffier_impl_inventory_for_board,
     _ffier_impl_screen_factory_for_board, _ffier_impl_screen_for_panel,
 };
 #[cfg_attr(feature = "ffi", ffier::reexport)]
@@ -2722,6 +2724,7 @@ ffier::library_definition!("ft", library_tag = 1,
     Compositor = 65,
     Screen for Panel,
     ScreenFactory for Board,
+    Inventory for Board,
 );
 
 #[cfg(feature = "ffi")]

@@ -1,9 +1,10 @@
 # Associated types
 
 An exported trait can declare associated types. Each one must be bounded by
-exactly one other exported trait, optionally plus `Send`, `Sync` and
-`'static`. The bound trait must have a vtable and be registered in the same
-`library_definition!`.
+exactly one other exported trait, optionally plus `'static`. The bound trait
+must have a vtable and be registered in the same `library_definition!`.
+`Send` and `Sync` are declared as supertraits of the bound trait, as for
+`impl Trait` parameters; adding them to the associated type is rejected.
 
 ```rust
 #[cfg_attr(feature = "ffi", ffier::export)]

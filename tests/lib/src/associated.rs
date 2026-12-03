@@ -19,6 +19,10 @@ pub trait Screen {
 pub trait ScreenFactory: Send {
     type Instance: Screen;
 
+    /// Never compiled; checks that a cfg-gated associated type stays gated.
+    #[cfg(any())]
+    type Overlay: Screen;
+
     #[cfg_attr(feature = "ffi", ffier(index = 0))]
     fn screen_count(&self) -> u32;
 
@@ -27,6 +31,10 @@ pub trait ScreenFactory: Send {
 
     #[cfg_attr(feature = "ffi", ffier(index = 2))]
     fn primary(&mut self) -> Self::Instance;
+
+    #[cfg(any())]
+    #[cfg_attr(feature = "ffi", ffier(index = 3))]
+    fn overlay(&mut self) -> Self::Overlay;
 }
 
 /// A native screen that scales what it draws.
@@ -65,6 +73,9 @@ impl Board {
 impl ScreenFactory for Board {
     type Instance = Panel;
 
+    #[cfg(any())]
+    type Overlay = Panel;
+
     fn screen_count(&self) -> u32 {
         self.count
     }
@@ -78,6 +89,27 @@ impl ScreenFactory for Board {
 
     fn primary(&mut self) -> Self::Instance {
         Panel::new(self.scale)
+    }
+
+    #[cfg(any())]
+    fn overlay(&mut self) -> Self::Overlay {
+        Panel::new(self.scale)
+    }
+}
+
+/// Not exported by ffier: only its impl for `Board` is.
+pub trait Inventory {
+    type Count;
+
+    fn total(&self) -> Self::Count;
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+impl Inventory for Board {
+    type Count = u32;
+
+    fn total(&self) -> Self::Count {
+        self.count
     }
 }
 

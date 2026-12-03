@@ -40,6 +40,7 @@ pub(crate) fn emit_implementable_trait(
         } else {
             ""
         };
+        emit_cfg_attr(out, associated.cfg.as_ref());
         writeln!(
             out,
             "    type {}: {}{lifetime};",

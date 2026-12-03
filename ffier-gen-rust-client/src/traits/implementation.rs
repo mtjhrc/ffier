@@ -140,6 +140,7 @@ pub(crate) fn emit_trait_impl(
     .unwrap();
 
     for associated in &ti.associated_types {
+        emit_cfg_attr(out, associated.cfg.as_ref());
         writeln!(
             out,
             "    type {} = {};",
@@ -273,6 +274,12 @@ fn emit_simple_trait_def(out: &mut String, ti: &TraitImpl, lib: &Library) {
         ti.trait_name
     )
     .unwrap();
+    // The bridge does not see the trait, so declare each associated type the
+    // impl binds; its methods already return the bound types.
+    for associated in &ti.associated_types {
+        emit_cfg_attr(out, associated.cfg.as_ref());
+        writeln!(out, "    type {};", associated.name).unwrap();
+    }
     for m in &ti.methods {
         emit_cfg_attr(out, m.cfg.as_ref());
         let sig = build_trait_method_sig(m, lib);
