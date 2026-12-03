@@ -63,11 +63,13 @@ pub unsafe fn ffier_handle_new_borrowed<T>(tag: u32, value: *const T) -> *mut c_
 /// Consume a handle: move the value out and free the allocation.
 ///
 /// Only valid for inline handles that ffier allocated with `type_tag`, the
-/// tag of `T`. Panics in all builds when the handle is null, uninitialized,
+/// tag of `T`. Aborts in all builds when the handle is null, uninitialized,
 /// of another type, indirect, or foreign: reading another type's value as
 /// `T` is type confusion, an indirect value is owned elsewhere, and a foreign
 /// handle may have been allocated anywhere, so freeing either through Rust's
-/// allocator would be unsound.
+/// allocator would be unsound. A panic would not do: where a C callback
+/// returned the handle, it could unwind into library code that catches it,
+/// leaving a handle that nothing can free.
 ///
 /// # Safety
 /// - `handle` must point to a valid, heap-allocated `FfierHandle<T>` created
@@ -76,26 +78,40 @@ pub unsafe fn ffier_handle_new_borrowed<T>(tag: u32, value: *const T) -> *mut c_
 /// - After this call the handle pointer is dangling.
 #[inline]
 pub unsafe fn ffier_handle_consume<T>(handle: *mut c_void, type_tag: u32) -> T {
-    assert!(!handle.is_null(), "consuming null handle");
+    if handle.is_null() {
+        abort_consume(format_args!("consuming null handle"));
+    }
     let actual = unsafe { ffier_rt::handle_type_tag(handle) };
-    assert!(actual != 0, "consuming uninitialized handle");
-    assert!(
-        actual == type_tag,
-        "consuming a handle of type tag {actual:#x} as type tag {type_tag:#x}"
-    );
+    if actual == 0 {
+        abort_consume(format_args!("consuming uninitialized handle"));
+    }
+    if actual != type_tag {
+        abort_consume(format_args!(
+            "consuming a handle of type tag {actual:#x} as type tag {type_tag:#x}"
+        ));
+    }
     let meta = unsafe { ffier_rt::handle_metadata(handle) };
-    assert!(
-        meta & METADATA_INDIRECT == 0,
-        "cannot consume an indirect handle: its value is owned elsewhere"
-    );
-    assert!(
-        meta & METADATA_FFIER_ALLOCATED != 0,
-        "cannot consume a foreign handle: only handles allocated by ffier \
-         may be consumed, and freeing foreign memory through Rust's \
-         allocator would be unsound"
-    );
+    if meta & METADATA_INDIRECT != 0 {
+        abort_consume(format_args!(
+            "cannot consume an indirect handle: its value is owned elsewhere"
+        ));
+    }
+    if meta & METADATA_FFIER_ALLOCATED == 0 {
+        abort_consume(format_args!(
+            "cannot consume a foreign handle: only handles allocated by ffier \
+             may be consumed, and freeing foreign memory through Rust's \
+             allocator would be unsound"
+        ));
+    }
     let boxed = unsafe { Box::from_raw(handle as *mut FfierHandle<T>) };
     boxed.value
+}
+
+#[cold]
+fn abort_consume(reason: core::fmt::Arguments<'_>) -> ! {
+    // Best effort: `eprintln!` would panic when stderr fails.
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("ffier: {reason}\n"));
+    std::process::abort()
 }
 
 /// Drop a handle and free its allocation.

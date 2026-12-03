@@ -143,12 +143,14 @@ in all builds, then read `INDIRECT` only. They either follow the stored pointer
 or read the inline value. They never free.
 
 `ffier_handle_consume` requires inline, ffier-allocated, and the expected
-type tag. It asserts on the tag first (reading another type's value would be
-type confusion), then on `INDIRECT` (the value is owned elsewhere), then on
-the allocation bit (ffier cannot free foreign memory). Consuming anything else would be unsound,
-so these are `assert`, not `debug_assert`: the input crosses the FFI boundary
-from caller code, where release builds are exactly when corruption would
-happen.
+type tag. It checks the tag first (reading another type's value would be
+type confusion), then `INDIRECT` (the value is owned elsewhere), then the
+allocation bit (ffier cannot free foreign memory). Consuming anything else would be unsound,
+so these checks run in all builds: the input crosses the FFI boundary from
+caller code, where release builds are exactly when corruption would happen.
+A failed check aborts rather than panics: a handle returned by a C callback
+is consumed inside library code, which could catch the panic and leave the
+handle with no owner.
 
 `ffier_handle_drop` asserts the allocation bit: only a handle ffier allocated
 may be destroyed, and freeing a caller-owned one is a
