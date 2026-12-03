@@ -452,7 +452,7 @@ fn find_error_message_fn(lib: &Library) -> String {
         .methods
         .iter()
         .find(|m| m.name == "message")
-        .map(|m| m.ffi_name.clone())
+        .map(|m| m.required_ffi_name().to_string())
         .expect("error trait has no 'message' method")
 }
 
@@ -484,7 +484,7 @@ pub(crate) fn emit_error_trait_externs(
 ) {
     let mut fns = Vec::new();
     for m in &tr.methods {
-        fns.push(extern_fn_from_dispatch(&m.ffi_name, m, lib));
+        fns.push(extern_fn_from_dispatch(m.required_ffi_name(), m, lib));
     }
     // Destroy
     fns.push(extern_fn(
@@ -510,7 +510,7 @@ pub(crate) fn find_error_dispatch_fns(lib: &Library) -> (&str, &str) {
         .methods
         .iter()
         .find(|m| m.name == "result")
-        .map(|m| m.ffi_name.as_str())
+        .map(|m| m.required_ffi_name())
         .expect("error trait has no 'result' method");
     (result_fn, &error_trait.destroy_ffi_name)
 }

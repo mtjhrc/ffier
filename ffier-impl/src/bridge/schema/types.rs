@@ -151,6 +151,7 @@ impl CTypeResolver {
                             optional: false,
                             owned: false,
                             array_len: None,
+                            associated_type: None,
                         })
                     }
                     // &str is a path and was handled above. Anything else
@@ -179,6 +180,7 @@ impl CTypeResolver {
                     optional: false,
                     owned: false,
                     array_len: None,
+                    associated_type: None,
                 })
             }
 
@@ -192,6 +194,7 @@ impl CTypeResolver {
                 optional: false,
                 owned: false,
                 array_len: None,
+                associated_type: None,
             }),
 
             // Arrays, non-unit tuples, typed raw pointers, trait objects, bare
@@ -241,6 +244,7 @@ impl CTypeResolver {
             optional: false,
             owned: false,
             array_len: None,
+            associated_type: None,
         }
     }
 }

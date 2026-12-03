@@ -7,8 +7,8 @@ use ffier_schema::ThreadSafety;
 use proc_macro::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    FnArg, ItemTrait, LitStr, Pat, Token, TraitItem, Type, parse::Parse, parse_macro_input,
-    visit_mut::VisitMut,
+    FnArg, ItemTrait, LitStr, Pat, ReturnType, Token, TraitItem, Type, TypeParamBound,
+    parse::Parse, parse_macro_input, visit_mut::VisitMut,
 };
 
 use super::ExportCfg;
@@ -23,6 +23,7 @@ use crate::{
     signature::{
         MethodInfo, MethodMetaKind, ParamInfo, emit_method_meta, parse_method_sig, sized_self_where,
     },
+    types::{extract_result_types, mentions_self_projection, self_projection},
 };
 
 pub(super) struct ImplementableArgs {
@@ -110,6 +111,187 @@ impl Parse for ImplementableArgs {
             },
         })
     }
+}
+
+/// An associated type of an exported trait: `type {name}: {bound};`.
+struct AssociatedType {
+    name: syn::Ident,
+    bound: syn::Ident,
+    requires_static: bool,
+    /// The type's `#[cfg(...)]` predicate.
+    cfg: Option<proc_macro2::TokenStream>,
+}
+
+impl AssociatedType {
+    /// `(name, bound, requires_static, (cfg))`, the metadata form. The cfg
+    /// group is empty for an unconditional type.
+    fn meta_tokens(&self) -> proc_macro2::TokenStream {
+        let Self {
+            name,
+            bound,
+            requires_static,
+            cfg,
+        } = self;
+        quote! { (#name, #bound, #requires_static, (#cfg)) }
+    }
+}
+
+/// Parse the trait's associated types. Each must name exactly one other
+/// exported trait: a C implementation returns the value as that trait's handle.
+fn parse_associated_types(trait_item: &ItemTrait) -> syn::Result<Vec<AssociatedType>> {
+    let trait_name = &trait_item.ident;
+    let mut associated = Vec::new();
+    for item in &trait_item.items {
+        let TraitItem::Type(ty) = item else {
+            continue;
+        };
+        let name = &ty.ident;
+        // Matching declarations by name would pick a cfg'd-out alternative.
+        if associated.iter().any(|a: &AssociatedType| a.name == *name) {
+            return Err(syn::Error::new_spanned(
+                name,
+                format!(
+                    "ffier: associated type `{trait_name}::{name}` is declared twice; ffier \
+                     does not support alternative declarations under #[cfg]"
+                ),
+            ));
+        }
+        if !ty.generics.params.is_empty() || ty.generics.where_clause.is_some() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                format!("ffier: generic associated type `{trait_name}::{name}` is unsupported"),
+            ));
+        }
+        if let Some((_, default)) = &ty.default {
+            return Err(syn::Error::new_spanned(
+                default,
+                format!("ffier: associated type `{trait_name}::{name}` cannot have a default"),
+            ));
+        }
+        let mut bound = None;
+        let mut requires_static = false;
+        for item_bound in &ty.bounds {
+            match item_bound {
+                _ if thread_safety_bound(item_bound).is_some() => {
+                    return Err(syn::Error::new_spanned(
+                        item_bound,
+                        format!(
+                            "ffier: associated type `{trait_name}::{name}` cannot add Send or \
+                             Sync; declare Send/Sync on the bound trait"
+                        ),
+                    ));
+                }
+                TypeParamBound::Lifetime(lifetime) if lifetime.ident == "static" => {
+                    requires_static = true;
+                }
+                TypeParamBound::Trait(trait_bound)
+                    if bound.is_none()
+                        && trait_bound.lifetimes.is_none()
+                        && matches!(trait_bound.modifier, syn::TraitBoundModifier::None)
+                        && trait_bound
+                            .path
+                            .segments
+                            .last()
+                            .is_some_and(|segment| segment.arguments.is_none()) =>
+                {
+                    bound = trait_bound.path.segments.last().map(|s| s.ident.clone());
+                }
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        other,
+                        format!(
+                            "ffier: associated type `{trait_name}::{name}` supports one \
+                             exported trait bound, plus 'static"
+                        ),
+                    ));
+                }
+            }
+        }
+        let Some(bound) = bound else {
+            return Err(syn::Error::new_spanned(
+                ty,
+                format!(
+                    "ffier: associated type `{trait_name}::{name}` needs an exported trait \
+                     bound; a C implementation returns it as that trait's handle"
+                ),
+            ));
+        };
+        associated.push(AssociatedType {
+            name: name.clone(),
+            bound,
+            requires_static,
+            cfg: combine_cfg_predicates(&extract_cfg_predicates(&ty.attrs)?),
+        });
+    }
+    Ok(associated)
+}
+
+/// Check that methods use associated types only as `Self::X` or
+/// `Result<Self::X, E>` returns, which cross as an owned handle of the bound.
+fn validate_associated_uses(
+    trait_item: &ItemTrait,
+    associated: &[AssociatedType],
+) -> syn::Result<()> {
+    for item in &trait_item.items {
+        let TraitItem::Fn(method) = item else {
+            continue;
+        };
+        if parse_ffier_method_attrs(&method.attrs)?.skip {
+            continue;
+        }
+        let name = &method.sig.ident;
+        for input in &method.sig.inputs {
+            if let FnArg::Typed(param) = input
+                && mentions_self_projection(&param.ty)
+            {
+                return Err(syn::Error::new_spanned(
+                    &param.ty,
+                    format!(
+                        "ffier: `{name}` takes an associated type, which is unsupported; \
+                         associated types can only be returned"
+                    ),
+                ));
+            }
+        }
+        let ReturnType::Type(_, ret) = &method.sig.output else {
+            continue;
+        };
+        if !mentions_self_projection(ret) {
+            continue;
+        }
+        let returned = match extract_result_types(ret) {
+            Some((ok, err)) if !mentions_self_projection(&err) => Some(ok),
+            Some(_) => None,
+            None => Some((**ret).clone()),
+        };
+        let Some(assoc) = returned.as_ref().and_then(self_projection) else {
+            return Err(syn::Error::new_spanned(
+                ret,
+                format!(
+                    "ffier: `{name}` must return an associated type as `Self::X` or \
+                     `Result<Self::X, E>`"
+                ),
+            ));
+        };
+        if !associated.iter().any(|a| a.name == *assoc) {
+            return Err(syn::Error::new_spanned(
+                ret,
+                format!(
+                    "ffier: `{assoc}` is not an associated type of `{}`",
+                    trait_item.ident
+                ),
+            ));
+        }
+        if method.default.is_some() {
+            return Err(syn::Error::new_spanned(
+                name,
+                format!(
+                    "ffier: `{name}` returns an associated type, so it cannot have a default body"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn extract_vtable_methods(
@@ -398,8 +580,29 @@ pub(super) fn implementable_inner(args: ImplementableArgs, trait_item: ItemTrait
     let wrapper_name = format_ident!("Vtable{trait_name_str}");
     let wrapper_c_handle_suffix = format!("Vtable{trait_name_str}");
 
+    let associated = match parse_associated_types(&trait_item) {
+        Ok(associated) => associated,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    if args.no_vtable && !associated.is_empty() {
+        return syn::Error::new_spanned(
+            &trait_item.ident,
+            "ffier: associated types need a vtable trait; remove no_vtable",
+        )
+        .to_compile_error()
+        .into();
+    }
+    if let Err(e) = validate_associated_uses(&trait_item, &associated) {
+        return e.to_compile_error().into();
+    }
+    let associated_meta: Vec<_> = associated.iter().map(AssociatedType::meta_tokens).collect();
+
     let helper_mod_name = format_ident!("_ffier_vtable_{trait_snake}");
     let mut ctx = AliasContext::new(helper_mod_name.clone());
+    ctx.associated_types = associated
+        .iter()
+        .map(|a| (a.name.clone(), a.bound.clone()))
+        .collect();
 
     let vtable_methods = match extract_vtable_methods(&trait_item, &args.reserved, &mut ctx) {
         Ok(v) => v,
@@ -831,6 +1034,7 @@ pub(super) fn implementable_inner(args: ImplementableArgs, trait_item: ItemTrait
                 wrapper = #wrapper_name;
                 trait_path = (#trait_path_tokens);
                 trait_generics = (#trait_ty_generics);
+                associated_types = [#(#associated_meta),*];
                 crate_path = ($crate);
                 handles = [$($__handle),*];
                 values = [$($__value),*];
@@ -935,6 +1139,7 @@ pub(super) fn implementable_inner(args: ImplementableArgs, trait_item: ItemTrait
                     type_tag = $type_tag,
                     wrapper_name = ($($wrapper)*),
                     trait_lifetimes = (#(#trait_lifetime_idents),*),
+                    associated_types = [#(#associated_meta),*],
                     vtable_methods = [#(#vtable_method_meta),*],
                     own_method_count = #own_method_count,
                     num_slots = #num_slots,

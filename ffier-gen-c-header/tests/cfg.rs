@@ -896,3 +896,51 @@ fn compiler([command, standard @ ..]: [&str; 4], source: &str, arguments: &[&str
     );
     String::from_utf8(output.stdout).unwrap()
 }
+
+/// A slot returning an associated type states the bound's thread-safety
+/// requirements, which safe Rust relies on for the returned object.
+#[test]
+fn associated_returns_state_the_bound_guarantees() {
+    let mut schema = schema();
+    schema["type_registry"]["i32"] = json!({"kind": {"primitive": {"c_type": "int32_t"}}});
+    schema["type_registry"]["Screen"] =
+        json!({"kind": {"trait": {"c_name": "FtScreen"}}, "type_tag": 3});
+    schema["type_registry"]["Factory"] =
+        json!({"kind": {"trait": {"c_name": "FtFactory"}}, "type_tag": 4});
+    let screen = json!({
+        "name": "Screen", "destroy_ffi_name": "ft_screen_destroy",
+        "type_tag_constant": "FT_SCREEN_TYPE_TAG", "vtable_struct_c_name": "FtScreenVtable",
+        "wrapper_c_name": "FtVtableScreen", "vtable_struct_name": "ScreenVtable",
+        "wrapper_name": "VtableScreen", "thread_safety": {"send": true, "sync": true},
+        "methods": [{
+            "name": "draw", "receiver": "mut",
+            "params": [{"name": "value", "param_kind": "regular", "type": "i32"}],
+            "ret": {"return_kind": "value", "type": "i32"}, "ffi_name": "ft_screen_draw",
+            "trait_definition": {"index": 0, "has_default": false}
+        }],
+        "own_method_count": 1, "num_slots": 1
+    });
+    let factory = json!({
+        "name": "Factory", "destroy_ffi_name": "ft_factory_destroy",
+        "type_tag_constant": "FT_FACTORY_TYPE_TAG", "vtable_struct_c_name": "FtFactoryVtable",
+        "wrapper_c_name": "FtVtableFactory", "vtable_struct_name": "FactoryVtable",
+        "wrapper_name": "VtableFactory",
+        "associated_types": [{"name": "Instance", "bound": "Screen"}],
+        "methods": [{
+            "name": "create", "receiver": "mut", "params": [],
+            "ret": {"return_kind": "value", "type": "Screen", "associated_type": "Instance"},
+            "trait_definition": {"index": 0, "has_default": false}
+        }],
+        "own_method_count": 1, "num_slots": 1
+    });
+    schema["traits"] = json!([screen, factory]);
+    let header = header(schema);
+    assert!(
+        header.contains("It must be Send: the library may use and destroy it on another thread."),
+        "{header}"
+    );
+    assert!(
+        header.contains("It must be Sync: the library may call it from several threads at once."),
+        "{header}"
+    );
+}
