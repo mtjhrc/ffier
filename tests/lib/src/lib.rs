@@ -28,6 +28,30 @@ mod thread_tests {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../thread_client.rs"));
 }
 
+mod associated;
+#[cfg(feature = "ffi")]
+#[doc(hidden)]
+pub use associated::{
+    __ffier_meta_Screen_for_Mirror, __ffier_meta_Screen_for_Panel,
+    __ffier_meta_ScreenFactory_for_Board, __ffier_meta_ScreenFactory_for_Mirror,
+    _ffier_impl_screen_factory_for_board, _ffier_impl_screen_factory_for_mirror,
+    _ffier_impl_screen_for_mirror, _ffier_impl_screen_for_panel,
+};
+#[cfg_attr(feature = "ffi", ffier::reexport)]
+pub use associated::{Board, Compositor, Layered, Mirror, Panel, Screen, ScreenFactory};
+
+#[cfg(test)]
+mod associated_type_tests {
+    use crate as api;
+
+    fn init() {}
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../associated_types_client.rs"
+    ));
+}
+
 mod native_attachment;
 pub use native_attachment::{AttachContext, Describable, Requirements};
 #[cfg_attr(feature = "ffi", ffier::reexport)]
@@ -2693,6 +2717,17 @@ ffier::library_definition!("ft", library_tag = 1,
     fn create_foreign_config_checked,
     trait ForeignConfigSource = 55,
     Counter = 56,
+    trait Screen = 61,
+    trait ScreenFactory = 62,
+    Panel = 63,
+    Board = 64,
+    Compositor = 65,
+    Mirror = 66,
+    trait Layered = 67,
+    Screen for Panel,
+    Screen for Mirror,
+    ScreenFactory for Board,
+    ScreenFactory for Mirror,
 );
 
 #[cfg(feature = "ffi")]

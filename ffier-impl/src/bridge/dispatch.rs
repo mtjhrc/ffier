@@ -6,7 +6,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaImplementable, MetaMethod, MetaReceiver, MetaTraitImpl, camel_to_snake, cfg_predicate_attr,
+    MetaAssociatedType, MetaImplementable, MetaMethod, MetaReceiver, MetaTraitImpl, camel_to_snake,
+    cfg_predicate_attr,
 };
 
 use crate::c_abi::CParam;
@@ -57,6 +58,23 @@ pub(super) struct ImplementableInfo {
     own_method_count: usize,
     /// `#[cfg(...)]` predicate for the entire trait. `None` = unconditional.
     pub(super) cfg_predicate: Option<TokenStream2>,
+    pub(super) associated_types: Vec<MetaAssociatedType>,
+}
+
+impl TraitDispatchInfo {
+    /// Whether a C implementation of the trait exists.
+    pub(super) fn has_vtable(&self) -> bool {
+        self.variants
+            .iter()
+            .any(|variant| variant.kind == TraitVariantKind::Wrapper)
+    }
+
+    /// Whether `name` is a library type implementing the trait.
+    pub(super) fn has_concrete(&self, name: &str) -> bool {
+        self.variants
+            .iter()
+            .any(|variant| variant.kind == TraitVariantKind::Concrete && variant.name == name)
+    }
 }
 
 /// Build the trait-to-impls map from parsed `@implementable` and `@trait_impl` metadata.
@@ -117,6 +135,7 @@ pub(super) fn build_trait_map(
                 methods,
                 own_method_count,
                 cfg_predicate: meta.cfg_predicate,
+                associated_types: meta.associated_types,
             });
         }
     }
@@ -218,7 +237,11 @@ pub(super) fn generate_self_dispatch_bridge(
     //       itself `#[ffier::export]` (or at least having its own trait_impl
     //       entries), rather than inlining them into the subtrait's vtable.
     let own_methods = &imp.methods[..imp.own_method_count];
-    for m in own_methods.iter() {
+    // An associated type has no C type to return it as from Rust.
+    for m in own_methods
+        .iter()
+        .filter(|m| m.associated_return().is_none())
+    {
         let method_name = &m.name;
         let ffi_name_str = format!("{fn_pfx}{trait_snake}_{method_name}");
         let mut bf = match bridge.method(m, prefix, &ffi_name_str) {

@@ -30,10 +30,14 @@
 - Remove the generated client's unconstructible `Vtable{Trait}` types.
 - A null, uninitialized or mistyped handle aborts instead of being undefined
   behaviour.
+- The schema's `Method.ffi_name` is optional: a trait method returning an
+  associated type has no trait dispatch function.
 
 ### Added
 
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
+- Associated types on exported traits, bounded by another exported trait. A C
+  implementation returns a vtable object of the bound trait.
 - A callback may report a payload-free error as its result constant alone.
 - Accept `Box<Path>`, freed with the new `{prefix}_path_free` (dropping
   `ffier::OwnedPath` in Rust clients), and the Windows builtin

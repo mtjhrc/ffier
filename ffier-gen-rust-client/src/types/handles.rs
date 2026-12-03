@@ -41,7 +41,7 @@ pub(crate) fn emit_exported_type(
         String::new(),
     )];
     for m in &ty.methods {
-        fns.push(extern_fn_from_method(&m.ffi_name, m, lib));
+        fns.push(extern_fn_from_method(m.required_ffi_name(), m, lib));
     }
     emit_extern_fns(raw, &fns, ty.cfg.as_ref());
 
@@ -213,7 +213,7 @@ pub(crate) fn emit_exported_type(
     emit_cfg_attr(out, ty.cfg.as_ref());
     writeln!(out, "impl{lt_params} {}{lt_params} {{", ty.name).unwrap();
     for m in &ty.methods {
-        emit_method_wrapper(out, m, &m.ffi_name, has_lifetimes, lib);
+        emit_method_wrapper(out, m, m.required_ffi_name(), has_lifetimes, lib);
     }
     writeln!(out, "}}").unwrap();
     writeln!(out).unwrap();

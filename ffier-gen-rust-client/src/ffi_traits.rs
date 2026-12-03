@@ -43,6 +43,12 @@ pub(crate) fn token(tr: &TypeRef, lib: &Library) -> String {
     }
 }
 
+/// The client function that moves a value implementing `trait_name` into an
+/// owned vtable object of that trait.
+pub(crate) fn into_vtable_fn(trait_name: &str) -> String {
+    format!("__ffier_into_vtable_{trait_name}")
+}
+
 fn is_borrowed_handle(tr: &TypeRef, lib: &Library) -> bool {
     tr.ref_kind != RefKind::None
         && lib
@@ -100,6 +106,10 @@ impl TypeRefExt for TypeRef {
     }
 
     fn c_repr_static(&self, lib: &Library) -> String {
+        // An associated type crosses as an owned handle of its bound.
+        if self.associated_type.is_some() {
+            return "*mut core::ffi::c_void".to_string();
+        }
         let ty = client_type(self, true);
         let tok = token(self, lib);
         if tok == TOKEN {
@@ -110,6 +120,11 @@ impl TypeRefExt for TypeRef {
     }
 
     fn convert_into_c(&self, lib: &Library, arg: &str) -> String {
+        // The library accepts only a vtable object of the bound, so even a
+        // library handle is wrapped in one.
+        if self.associated_type.is_some() {
+            return format!("{}({arg})", into_vtable_fn(&self.type_name));
+        }
         let tok = token(self, lib);
         if is_borrowed_handle(self, lib) {
             // Keep the borrow's lifetime when lending a handle.

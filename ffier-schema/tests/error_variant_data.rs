@@ -10,6 +10,7 @@ fn typed_field(name: &str) -> ErrorField {
         optional: false,
         owned: false,
         array_len: None,
+        associated_type: None,
     })
 }
 

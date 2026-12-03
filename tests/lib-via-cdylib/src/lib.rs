@@ -82,6 +82,18 @@ mod returns_self_tests {
 }
 
 #[cfg(test)]
+mod associated_type_tests {
+    use super as api;
+
+    use super::init;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../associated_types_client.rs"
+    ));
+}
+
+#[cfg(test)]
 mod variance_tests {
     use super as api;
 

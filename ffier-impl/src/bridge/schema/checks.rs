@@ -139,7 +139,8 @@ impl TypeChecks {
         };
         let assertions: TokenStream = params
             .chain(ret)
-            .filter(|tp| tp.foreign_crate.is_none())
+            // An associated type is only nameable inside an impl of its trait.
+            .filter(|tp| tp.foreign_crate.is_none() && tp.associated.is_none())
             .filter_map(|tp| self.assert_type(&tp.rust_type, &tp.bridge_type))
             .chain(err)
             .collect();

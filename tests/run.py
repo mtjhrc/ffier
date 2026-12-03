@@ -133,7 +133,8 @@ def c():
                           'wrong-error-type', 'other-tag-code-only', 'unknown-code-only',
                           'null-handle-without-error', 'success-with-error', 'borrow-wrong-type',
                           'borrow-mut-wrong-type', 'trait-impl-wrong-receiver', 'null-receiver',
-                          'null-borrow', 'error-result-wrong-type', 'foreign-mut-replaced']
+                          'null-borrow', 'error-result-wrong-type', 'foreign-mut-replaced',
+                          'associated-library-handle']
         for case in contract_cases:
             result = subprocess.run([str(exe), '--abort-case', case], cwd=ROOT,
                                     env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

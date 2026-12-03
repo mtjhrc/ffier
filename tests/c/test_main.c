@@ -1489,6 +1489,132 @@ void callback_error_code_without_handle(void) {
     assert(roundtrip_reported_error(2) == FT_ERROR_TEST_CUSTOM_MESSAGE);
 }
 
+/* ===================================================================== */
+/* Associated types                                                      */
+/* ===================================================================== */
+
+/* A C screen; the library owns it and calls drop when done. */
+typedef struct {
+    int32_t scale;
+    int* drops;
+} CScreen;
+
+static int32_t c_screen_draw(void* self_data, int32_t value) {
+    return value * ((CScreen*)self_data)->scale;
+}
+
+static void c_screen_drop(void* self_data) {
+    CScreen* screen = self_data;
+    (*screen->drops)++;
+    free(screen);
+}
+
+static const FtScreenVtable g_c_screen_vtable = FT_VTABLE(FtScreenVtable,
+    .drop = c_screen_drop,
+    .draw = c_screen_draw,
+);
+
+/* A C factory: screen `index` scales by 10 + index, the primary by 1. */
+typedef struct {
+    uint32_t count;
+    int screen_drops;
+    int dropped;
+    int return_panel; /* return a library Panel: breaks the slot contract */
+} CScreenFactory;
+
+static FtScreen c_make_screen(CScreenFactory* factory, int32_t scale) {
+    if (factory->return_panel) {
+        return (FtScreen)ft_panel_new(scale);
+    }
+    CScreen* screen = malloc(sizeof *screen);
+    assert(screen != NULL);
+    screen->scale = scale;
+    screen->drops = &factory->screen_drops;
+    return ft_vtable_handle_new(FT_SCREEN_TYPE_TAG, &g_c_screen_vtable, screen);
+}
+
+static uint32_t c_factory_screen_count(void* self_data) {
+    return ((CScreenFactory*)self_data)->count;
+}
+
+static FtScreen c_factory_create(void* self_data, uint32_t index, FtError* err_out) {
+    CScreenFactory* factory = self_data;
+    if (index >= factory->count) {
+        *err_out = ft_error_new(FT_ERROR_TEST_INVALID_INPUT);
+        return NULL;
+    }
+    return c_make_screen(factory, 10 + (int32_t)index);
+}
+
+static FtScreen c_factory_primary(void* self_data) {
+    return c_make_screen(self_data, 1);
+}
+
+static void c_factory_drop(void* self_data) {
+    ((CScreenFactory*)self_data)->dropped = 1;
+}
+
+static const FtScreenFactoryVtable g_c_screen_factory_vtable = FT_VTABLE(FtScreenFactoryVtable,
+    .drop = c_factory_drop,
+    .screen_count = c_factory_screen_count,
+    .create = c_factory_create,
+    .primary = c_factory_primary,
+);
+
+static FtScreenFactory c_screen_factory(CScreenFactory* data) {
+    return ft_vtable_handle_new(FT_SCREEN_FACTORY_TYPE_TAG, &g_c_screen_factory_vtable, data);
+}
+
+/* The library takes and drops the C screens a C factory returns. */
+void associated_type_c_factory(void) {
+    CScreenFactory data = { .count = 2 };
+    FtCompositor compositor = ft_compositor_new();
+    int32_t total = 0;
+    FtError err = NULL;
+    assert(ft_compositor_render(compositor, c_screen_factory(&data), 5, &total, &err)
+           == FT_RESULT_SUCCESS);
+    /* primary 5 * 1, then screens 5 * 10 and 5 * 11 */
+    assert(total == 110);
+    assert(data.screen_drops == 3);
+    assert(data.dropped);
+    ft_compositor_destroy(compositor);
+}
+
+void associated_type_c_factory_error(void) {
+    CScreenFactory data = { .count = 1 };
+    FtCompositor compositor = ft_compositor_new();
+    int32_t total = 0;
+    FtError err = NULL;
+    assert(ft_compositor_create_past_end(compositor, c_screen_factory(&data), &total, &err)
+           == FT_ERROR_TEST_INVALID_INPUT);
+    ft_error_destroy(err);
+    assert(data.screen_drops == 0);
+    assert(data.dropped);
+    ft_compositor_destroy(compositor);
+}
+
+/* A library factory, through concrete dispatch and called directly. */
+void associated_type_library_factory(void) {
+    FtCompositor compositor = ft_compositor_new();
+    int32_t total = 0;
+    FtError err = NULL;
+    assert(ft_compositor_render(compositor, ft_board_new(2, 3), 5, &total, &err)
+           == FT_RESULT_SUCCESS);
+    /* primary 5 * 3, then screens 5 * 3 and 5 * 4 */
+    assert(total == 50);
+    ft_compositor_destroy(compositor);
+
+    FtBoard board = ft_board_new(2, 3);
+    FtPanel panel = ft_board_create(board, 1, &err);
+    assert(panel != NULL && err == NULL);
+    assert(ft_screen_draw(panel, 5) == 20);
+    ft_panel_destroy(panel);
+    assert(ft_board_create(board, 2, &err) == NULL);
+    assert(ft_error_result(err) == FT_ERROR_TEST_INVALID_INPUT);
+    ft_error_destroy(err);
+    ft_board_destroy(board);
+}
+
 /* Contract violations that must abort rather than return. */
 static void abort_case(const char* name) {
     if (strcmp(name, "payload-code-only") == 0) {
@@ -1531,6 +1657,12 @@ static void abort_case(const char* name) {
         ft_widget_get_count(NULL);
     } else if (strcmp(name, "null-borrow") == 0) {
         ft_widget_read_gadget(ft_widget_new(), NULL);
+    } else if (strcmp(name, "associated-library-handle") == 0) {
+        /* Only a vtable object of the bound trait may be returned. */
+        CScreenFactory data = { .count = 0, .return_panel = 1 };
+        int32_t total = 0;
+        FtError err = NULL;
+        ft_compositor_render(ft_compositor_new(), c_screen_factory(&data), 1, &total, &err);
     } else if (strcmp(name, "foreign-mut-replaced") == 0) {
         /* The callee replaces the wrapper, which frees `item`. */
         FlForeignItem item = ft_create_foreign_item(FT_STR("original"), 10);
@@ -1545,7 +1677,7 @@ static const char* const g_abort_cases[] = {
     "other-tag-code-only", "unknown-code-only", "null-handle-without-error",
     "success-with-error", "borrow-wrong-type", "borrow-mut-wrong-type",
     "trait-impl-wrong-receiver", "null-receiver", "null-borrow", "error-result-wrong-type",
-    "foreign-mut-replaced",
+    "foreign-mut-replaced", "associated-library-handle",
 };
 
 #ifndef _WIN32
@@ -1769,6 +1901,11 @@ int main(int argc, char** argv) {
     RUN_TEST(value_struct_optional_pointer_params);
     RUN_TEST(null_err_out_is_a_valid_caller_choice);
     RUN_TEST(value_struct_result_return_only);
+
+    printf("\n[associated types]\n");
+    RUN_TEST(associated_type_c_factory);
+    RUN_TEST(associated_type_c_factory_error);
+    RUN_TEST(associated_type_library_factory);
 
     printf("\n[destroy]\n");
     RUN_TEST(destroy_handle);
