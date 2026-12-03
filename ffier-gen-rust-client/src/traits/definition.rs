@@ -7,6 +7,7 @@ use ffier_schema::{ImplementableTrait, Library, Method};
 use crate::calls::emit_call_body;
 use crate::cfg::emit_cfg_attr;
 use crate::ffi::{ExternFn, RawBindings, emit_extern_fns, extern_fn, extern_fn_from_dispatch};
+use crate::ffi_traits::into_vtable_fn;
 use crate::signature::build_trait_method_sig;
 
 use super::vtable::{emit_vtable_constructor, emit_vtable_struct};
@@ -33,6 +34,20 @@ pub(crate) fn emit_implementable_trait(
     };
     emit_cfg_attr(out, tr.cfg.as_ref());
     writeln!(out, "pub trait {}{bounds} {{", tr.name).unwrap();
+    for associated in &tr.associated_types {
+        let lifetime = if associated.requires_static {
+            " + 'static"
+        } else {
+            ""
+        };
+        emit_cfg_attr(out, associated.cfg.as_ref());
+        writeln!(
+            out,
+            "    type {}: {}{lifetime};",
+            associated.name, associated.bound
+        )
+        .unwrap();
+    }
     for m in &tr.methods {
         let Some(td) = &m.trait_definition else {
             continue;
@@ -90,6 +105,36 @@ pub(crate) fn emit_implementable_trait(
     emit_vtable_constructor(out, tr, lib);
     writeln!(out, "}}").unwrap();
 
+    let is_associated_bound = lib
+        .traits
+        .iter()
+        .flat_map(|t| &t.associated_types)
+        .any(|associated| associated.bound == tr.name);
+    if is_associated_bound {
+        emit_cfg_attr(out, tr.cfg.as_ref());
+        writeln!(out, "#[allow(non_snake_case)]").unwrap();
+        writeln!(
+            out,
+            "fn {}<__T: {}>(value: __T) -> *mut core::ffi::c_void {{",
+            into_vtable_fn(&tr.name),
+            tr.name
+        )
+        .unwrap();
+        writeln!(out, "    let vtable = __ffier_vtable_{}::<__T>() as *const ffi::{vtable_name} as *const core::ffi::c_void;", tr.name).unwrap();
+        writeln!(
+            out,
+            "    let user_data = Box::into_raw(Box::new(value)) as *const core::ffi::c_void;"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    unsafe {{ ffi::{}_vtable_handle_new({type_tag}, vtable, user_data) }}",
+            lib.prefix
+        )
+        .unwrap();
+        writeln!(out, "}}").unwrap();
+    }
+
     // Self-dispatch externs for defaulted methods
     let default_fns: Vec<ExternFn> = tr
         .methods
@@ -99,7 +144,7 @@ pub(crate) fn emit_implementable_trait(
             if !td.has_default {
                 return None;
             }
-            Some(extern_fn_from_dispatch(&m.ffi_name, m, lib))
+            Some(extern_fn_from_dispatch(m.required_ffi_name(), m, lib))
         })
         .collect();
     if !default_fns.is_empty() {
@@ -192,7 +237,7 @@ pub(super) fn emit_default_dispatch_body(
     type_tag: u32,
     index: usize,
 ) {
-    let dispatch_fn = &m.ffi_name;
+    let dispatch_fn = m.required_ffi_name();
     let vtable_name = &tr.vtable_struct_name;
 
     writeln!(

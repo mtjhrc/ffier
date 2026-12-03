@@ -103,8 +103,9 @@ pub(crate) fn classify_return<'a>(
                 Some(tp) => {
                     if let Some(inner) = optional_value_inner(tp) {
                         ResultConv::OptionalValueOutParam { inner }
-                    } else if tp.foreign_crate.is_some() {
-                        // A foreign ok type is always an owned handle.
+                    } else if tp.foreign_crate.is_some() || tp.associated.is_some() {
+                        // A foreign ok type or an associated type is always an
+                        // owned handle.
                         ResultConv::OwnedHandleOrNull
                     } else if is_result_ok_handle(rust_ret, handle_types) {
                         ResultConv::OwnedHandleOrNull
@@ -178,6 +179,10 @@ pub(crate) fn assert_no_borrowed_handle_return(
         } => tp,
         _ => return None,
     };
+    // An associated type is an owned handle of its bound by construction.
+    if tp.associated.is_some() {
+        return None;
+    }
     let bt = &tp.bridge_type;
     let tok = crate::c_abi::token_for(tp, local_token);
     let cfg = method.cfg_attr();

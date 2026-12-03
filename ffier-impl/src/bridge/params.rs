@@ -175,15 +175,28 @@ pub(super) fn convert_params(
             || impl_trait_params
                 .iter()
                 .all(|p| p.dispatch == crate::meta::DispatchMode::Concrete));
+    // `dyn Trait` must name every associated type, so a trait with them can
+    // only be dispatched concretely.
+    let has_associated_types = |p: &ImplTraitParam| {
+        trait_map
+            .get(&p.trait_name)
+            .and_then(|info| info.implementable.as_ref())
+            .is_some_and(|imp| !imp.associated_types.is_empty())
+    };
     let effective_dispatch: Vec<bool> = if all_concrete {
         vec![false; impl_trait_params.len()]
     } else {
-        let mut first_auto_seen = false;
+        // An automatic param whose trait has associated types takes the one
+        // concrete slot that automatic params otherwise give the first of them.
+        let mut first_auto_seen = impl_trait_params
+            .iter()
+            .any(|p| p.dispatch == crate::meta::DispatchMode::Auto && has_associated_types(p));
         impl_trait_params
             .iter()
             .map(|p| match p.dispatch {
                 crate::meta::DispatchMode::Concrete => false,
                 crate::meta::DispatchMode::Vtable => true,
+                crate::meta::DispatchMode::Auto if has_associated_types(p) => false,
                 crate::meta::DispatchMode::Auto => {
                     if !first_auto_seen {
                         first_auto_seen = true;
@@ -195,6 +208,21 @@ pub(super) fn convert_params(
             })
             .collect()
     };
+
+    for (p, _) in impl_trait_params
+        .iter()
+        .zip(&effective_dispatch)
+        .filter(|(_, dynamic)| **dynamic)
+    {
+        if has_associated_types(p) {
+            let msg = format!(
+                "ffier: param `{}` needs vtable dispatch, but trait `{}` has associated \
+                 types; use `#[ffier(dispatch = concrete)]`",
+                p.name, p.trait_name,
+            );
+            return Err(quote! { compile_error!(#msg); });
+        }
+    }
 
     // Dynamic dispatch: keep owned values owned and borrow references directly.
     // For &/&mut params, borrow the handle directly.

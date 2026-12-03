@@ -22,6 +22,8 @@ struct TypePair {
     foreign_crate: Option<proc_macro2::TokenStream>,
     /// C typedef name for the foreign handle type (e.g. `"FlForeignConfig"`).
     foreign_c_name: Option<String>,
+    /// `Self::X`: the associated type's name and its bound trait.
+    associated: Option<(syn::Ident, syn::Ident)>,
 }
 
 impl TypePair {
@@ -38,7 +40,11 @@ impl TypePair {
             .foreign_c_name
             .as_ref()
             .map(|n| quote! { foreign_c_name = (#n), });
-        quote! { bridge_type = (#bt), rust_type = (#rt), #fc #fcn }
+        let associated = self
+            .associated
+            .as_ref()
+            .map(|(name, bound)| quote! { associated = (#name, #bound), });
+        quote! { bridge_type = (#bt), rust_type = (#rt), #fc #fcn #associated }
     }
 }
 
@@ -565,6 +571,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { *mut core::ffi::c_void },
                         foreign_crate: None,
                         foreign_c_name: None,
+                        associated: None,
                     }),
                 });
             }
@@ -645,6 +652,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { #elem },
                         foreign_crate: None,
                         foreign_c_name: None,
+                        associated: None,
                     }),
                 });
             }
@@ -696,6 +704,7 @@ pub(crate) fn parse_method_sig(
                         rust: elem_rust,
                         foreign_crate: foreign_crate_tokens.clone(),
                         foreign_c_name: param_attrs.foreign_c_name.clone(),
+                        associated: None,
                     }),
                 });
             }
@@ -709,6 +718,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #param_ty_rust },
                     foreign_crate: foreign_crate_tokens,
                     foreign_c_name: param_attrs.foreign_c_name,
+                    associated: None,
                 }),
             })
         })
@@ -771,6 +781,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { #rust },
                         foreign_crate: foreign_return_tokens.clone(),
                         foreign_c_name: foreign_ret_c_name.clone(),
+                        associated: None,
                     })
                 } else {
                     let bridge = ctx.bridge_tokens(&ok_bridge);
@@ -780,6 +791,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { #rust },
                         foreign_crate: foreign_return_tokens.clone(),
                         foreign_c_name: foreign_ret_c_name.clone(),
+                        associated: ctx.associated(&ok_bridge),
                     })
                 };
                 ReturnKind::Result {
@@ -794,6 +806,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #ty_rust },
                     foreign_crate: foreign_return_tokens.clone(),
                     foreign_c_name: foreign_ret_c_name.clone(),
+                    associated: None,
                 })
             } else {
                 let bridge = ctx.bridge_tokens(&ty_bridge);
@@ -802,6 +815,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #ty_rust },
                     foreign_crate: foreign_return_tokens,
                     foreign_c_name: foreign_ret_c_name,
+                    associated: ctx.associated(&ty_bridge),
                 })
             }
         }
