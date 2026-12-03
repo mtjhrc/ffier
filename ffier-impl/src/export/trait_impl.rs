@@ -11,11 +11,13 @@ use crate::{
     MACRO_COUNTER,
     alias::AliasContext,
     attrs::{parse_ffier_method_attrs, strip_ffier_attrs},
+    cfg::{combine_cfg_predicates, extract_cfg_predicates},
     meta::camel_to_snake,
     signature::{
         MethodInfo, MethodMetaKind, ParamInfo, emit_method_meta, parse_method_sig,
         validate_callback_generics,
     },
+    types::replace_self_projections,
 };
 
 pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> TokenStream {
@@ -92,6 +94,41 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
     let helper_mod_name = format_ident!("_ffier_impl_{trait_snake}_for_{struct_snake}");
     let mut ctx = AliasContext::new(helper_mod_name.clone());
 
+    // An exported method returns the bound type itself, not `Self::X`.
+    let mut associated_types: Vec<(syn::Ident, Type)> = Vec::new();
+    let mut associated_meta = Vec::new();
+    for item in &input.items {
+        let ImplItem::Type(ty) = item else {
+            continue;
+        };
+        let cfg = match extract_cfg_predicates(&ty.attrs) {
+            Ok(predicates) => combine_cfg_predicates(&predicates),
+            Err(e) => return e.to_compile_error().into(),
+        };
+        let name = &ty.ident;
+        // Matching bindings by name would pick a cfg'd-out alternative.
+        if associated_types.iter().any(|(bound, _)| bound == name) {
+            return syn::Error::new_spanned(
+                name,
+                format!(
+                    "ffier: `{name}` is bound twice; ffier does not support alternative \
+                     bindings under #[cfg]"
+                ),
+            )
+            .to_compile_error()
+            .into();
+        }
+        // `Self` would be resolved at the registration site, not in this impl.
+        let bound_ty = match crate::types::unwrap_invisible_group(&ty.ty) {
+            Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self") => {
+                (*input.self_ty).clone()
+            }
+            _ => ty.ty.clone(),
+        };
+        associated_meta.push(quote! { (#name, (#bound_ty), (#cfg)) });
+        associated_types.push((name.clone(), bound_ty));
+    }
+
     // Extract methods, skipping any marked with #[ffier(skip)].
     let methods: Vec<MethodInfo> = {
         let mut ms = Vec::new();
@@ -115,9 +152,13 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
                 .to_compile_error()
                 .into();
             }
+            let mut sig = method.sig.clone();
+            if let syn::ReturnType::Type(_, ret) = &mut sig.output {
+                replace_self_projections(ret, &associated_types);
+            }
             // trait_impl methods are concrete overrides, not defaults
             match parse_method_sig(
-                &method.sig,
+                &sig,
                 &method.attrs,
                 &mut ctx,
                 None,
@@ -191,6 +232,7 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
                     lifetimes = (#(#lifetime_idents),*),
                     trait_lifetime_args = [#(#trait_lt_args),*],
                     struct_lifetime_args = [#(#struct_lt_args),*],
+                    associated_types = [#(#associated_meta),*],
                     methods = [#(#method_meta),*],
                     #cfg_pred_tokens
                 } $(, $($rest)*)? }

@@ -214,6 +214,63 @@ pub(crate) fn replace_self_type(ty: &Type, replacement: &Type) -> Type {
     ty
 }
 
+/// The `X` of `Self::X`, an associated type of the trait being defined.
+pub(crate) fn self_projection(ty: &Type) -> Option<&syn::Ident> {
+    let Type::Path(tp) = unwrap_invisible_group(ty) else {
+        return None;
+    };
+    let mut segments = tp.path.segments.iter();
+    match (segments.next(), segments.next(), segments.next()) {
+        (Some(this), Some(name), None)
+            if tp.qself.is_none()
+                && tp.path.leading_colon.is_none()
+                && this.ident == "Self"
+                && this.arguments.is_none()
+                && name.arguments.is_none() =>
+        {
+            Some(&name.ident)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ty` names a type through `Self` (`Self::X`, `<Self as T>::X`)
+/// anywhere inside it.
+pub(crate) fn mentions_self_projection(ty: &Type) -> bool {
+    struct Find(bool);
+    impl VisitMut for Find {
+        fn visit_type_path_mut(&mut self, tp: &mut syn::TypePath) {
+            let qualified = tp
+                .qself
+                .as_ref()
+                .is_some_and(|q| matches!(&*q.ty, Type::Path(p) if p.path.is_ident("Self")));
+            let relative = tp.path.segments.len() > 1 && tp.path.segments[0].ident == "Self";
+            self.0 |= qualified || relative;
+            syn::visit_mut::visit_type_path_mut(self, tp);
+        }
+    }
+    let mut find = Find(false);
+    find.visit_type_mut(&mut ty.clone());
+    find.0
+}
+
+/// Replace each `Self::X` in `ty` with the type `bindings` gives `X`.
+pub(crate) fn replace_self_projections(ty: &mut Type, bindings: &[(syn::Ident, Type)]) {
+    struct Replacer<'a>(&'a [(syn::Ident, Type)]);
+    impl VisitMut for Replacer<'_> {
+        fn visit_type_mut(&mut self, ty: &mut Type) {
+            if let Some((_, bound)) =
+                self_projection(ty).and_then(|name| self.0.iter().find(|(n, _)| n == name))
+            {
+                *ty = bound.clone();
+                return;
+            }
+            syn::visit_mut::visit_type_mut(self, ty);
+        }
+    }
+    Replacer(bindings).visit_type_mut(ty);
+}
+
 /// Recognize Option, Box, and Result by their bare or standard-library paths.
 pub(crate) fn is_builtin_type_path(tp: &syn::TypePath, name: &str) -> bool {
     if tp.qself.is_some() {

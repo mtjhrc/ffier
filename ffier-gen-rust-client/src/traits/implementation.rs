@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::ffi_traits::TOKEN;
+use crate::ffi_traits::{TOKEN, TypeRefExt};
 
 use ffier_schema::{Cfg, Library, Method, TraitImpl};
 
@@ -91,7 +91,7 @@ pub(crate) fn emit_trait_impl(
     let fns: Vec<ExternFn> = ti
         .methods
         .iter()
-        .map(|m| extern_fn_from_dispatch(&m.ffi_name, m, lib))
+        .map(|m| extern_fn_from_dispatch(m.required_ffi_name(), m, lib))
         .collect();
     emit_extern_fns(raw, &fns, ti.cfg.as_ref());
 
@@ -138,6 +138,17 @@ pub(crate) fn emit_trait_impl(
         ti.trait_name, ti.struct_name
     )
     .unwrap();
+
+    for associated in &ti.associated_types {
+        emit_cfg_attr(out, associated.cfg.as_ref());
+        writeln!(
+            out,
+            "    type {} = {};",
+            associated.name,
+            associated.type_ref.client_rust_type()
+        )
+        .unwrap();
+    }
 
     // Emit methods from this impl
     for m in &ti.methods {
@@ -289,7 +300,7 @@ fn emit_simple_trait_def(out: &mut String, ti: &TraitImpl, lib: &Library) {
 fn emit_trait_forwarder_body(out: &mut String, m: &Method, lib: &Library) {
     emit_call_body(
         out,
-        &m.ffi_name,
+        m.required_ffi_name(),
         None,
         Some("self.0"),
         &m.params,

@@ -5,7 +5,9 @@ use syn::{GenericArgument, PathArguments, Type, spanned::Spanned, visit_mut::Vis
 
 use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::meta::{self, erase_lifetimes};
-use crate::types::{box_inner, is_builtin_type_path, is_option, is_primitive, option_inner};
+use crate::types::{
+    box_inner, is_builtin_type_path, is_option, is_primitive, option_inner, self_projection,
+};
 
 /// Collect the lifetime occurrences of a type in AST order.
 ///
@@ -156,6 +158,9 @@ fn resolve_type(ty: &mut Type, ctx: &mut AliasContext) {
         Type::Group(group) => resolve_type(&mut group.elem, ctx),
         Type::Paren(paren) => resolve_type(&mut paren.elem, ctx),
         Type::Path(tp) if tp.path.is_ident("str") => {}
+        // `Self::X` resolves wherever the signature is used: in an impl of the
+        // trait, which defines `X`.
+        Type::Path(_) if self_projection(ty).is_some() => {}
         // `Option<T>` and `Box<T>` keep their own spelling and resolve `T`.
         Type::Path(tp) if is_option(tp) || box_inner(tp).is_some() => {
             if let Some(PathArguments::AngleBracketed(args)) =
@@ -195,6 +200,9 @@ pub(crate) struct AliasContext {
     pub(crate) current_cfg: Option<proc_macro2::TokenStream>,
     alias_cfgs: Vec<Option<proc_macro2::TokenStream>>,
     never_checks: Vec<proc_macro2::TokenStream>,
+    /// Associated types of the trait whose methods are parsed: each name and
+    /// the exported trait bounding it.
+    pub(crate) associated_types: Vec<(syn::Ident, syn::Ident)>,
 }
 
 impl AliasContext {
@@ -207,7 +215,17 @@ impl AliasContext {
             current_cfg: None,
             alias_cfgs: Vec::new(),
             never_checks: Vec::new(),
+            associated_types: Vec::new(),
         }
+    }
+
+    /// The name and bound of the associated type `ty` names as `Self::X`.
+    pub(crate) fn associated(&self, ty: &Type) -> Option<(syn::Ident, syn::Ident)> {
+        let name = self_projection(ty)?;
+        self.associated_types
+            .iter()
+            .find(|(declared, _)| declared == name)
+            .cloned()
     }
 
     /// Check the alias in the definition's scope, under the method's cfg.
@@ -262,6 +280,8 @@ impl AliasContext {
                 quote! { [#elem; #len] }
             }
             Type::Path(tp) if tp.path.is_ident("str") => quote! { str },
+            // See `resolve_type`: an impl of the trait resolves `Self::X`.
+            Type::Path(_) if self_projection(ty).is_some() => quote! { #ty },
             Type::Path(tp) if is_option(tp) => {
                 let inner_ty = option_inner(tp);
                 let inner = self.bridge_tokens(inner_ty);

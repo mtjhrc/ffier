@@ -55,7 +55,7 @@ fn default_and_override(
         method_lifetimes: Vec::new(),
         params: Vec::new(),
         ret: ffier_schema::Return::Void,
-        ffi_name: "probe_go".into(),
+        ffi_name: Some("probe_go".into()),
         trait_definition: Some(ffier_schema::TraitMethodDefinition {
             index: 0,
             has_default,
@@ -69,6 +69,7 @@ fn default_and_override(
         trait_lifetime_args: Vec::new(),
         struct_lifetime_args: Vec::new(),
         methods: vec![method(override_cfg, false)],
+        associated_types: Vec::new(),
         cfg: None,
     };
     (method(default_cfg, true), ti)

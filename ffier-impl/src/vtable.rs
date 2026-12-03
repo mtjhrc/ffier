@@ -8,12 +8,21 @@ use syn::{Token, parse::Parse, parse_macro_input};
 
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
+/// An associated type of the trait, as `(Name, Bound, requires_static, (cfg))`.
+struct AssociatedTypeInput {
+    name: syn::Ident,
+    bound: syn::Ident,
+    requires_static: bool,
+    cfg: Option<proc_macro2::TokenStream>,
+}
+
 /// Input format:
 /// ```ignore
 /// vtable_struct = Ident;
 /// wrapper = Ident;
 /// trait_path = (token tokens);
 /// trait_generics = (token tokens);  // e.g. <'static> or empty
+/// associated_types = [(Name, Bound, requires_static, (cfg)), ...];
 /// crate_path = (token tokens);      // typically $crate
 /// handles = [Ident, Ident, ...];
 /// num_slots = N;
@@ -25,6 +34,7 @@ struct GenerateVtableInput {
     wrapper: syn::Ident,
     trait_path: proc_macro2::TokenStream,
     trait_generics: proc_macro2::TokenStream,
+    associated_types: Vec<AssociatedTypeInput>,
     crate_path: proc_macro2::TokenStream,
     handles: Vec<syn::Ident>,
     values: Vec<syn::Ident>,
@@ -41,6 +51,7 @@ impl Parse for GenerateVtableInput {
         let mut wrapper = None;
         let mut trait_path = None;
         let mut trait_generics = None;
+        let mut associated_types = Vec::new();
         let mut crate_path = None;
         let mut handles = Vec::new();
         let mut values = Vec::new();
@@ -72,6 +83,34 @@ impl Parse for GenerateVtableInput {
                     let content;
                     syn::parenthesized!(content in input);
                     trait_generics = Some(content.parse::<proc_macro2::TokenStream>()?);
+                    input.parse::<Token![;]>()?;
+                }
+                "associated_types" => {
+                    let content;
+                    syn::bracketed!(content in input);
+                    while !content.is_empty() {
+                        let inner;
+                        syn::parenthesized!(inner in content);
+                        let name: syn::Ident = inner.parse()?;
+                        inner.parse::<Token![,]>()?;
+                        let bound: syn::Ident = inner.parse()?;
+                        inner.parse::<Token![,]>()?;
+                        let requires_static = inner.parse::<syn::LitBool>()?.value;
+                        inner.parse::<Token![,]>()?;
+                        let cfg;
+                        syn::parenthesized!(cfg in inner);
+                        let cfg = cfg.parse::<proc_macro2::TokenStream>()?;
+                        let cfg = (!cfg.is_empty()).then_some(cfg);
+                        associated_types.push(AssociatedTypeInput {
+                            name,
+                            bound,
+                            requires_static,
+                            cfg,
+                        });
+                        if !content.is_empty() {
+                            content.parse::<Token![,]>()?;
+                        }
+                    }
                     input.parse::<Token![;]>()?;
                 }
                 "crate_path" => {
@@ -178,6 +217,7 @@ impl Parse for GenerateVtableInput {
                 syn::Error::new(proc_macro2::Span::call_site(), "missing trait_path")
             })?,
             trait_generics: trait_generics.unwrap_or_default(),
+            associated_types,
             crate_path: crate_path.ok_or_else(|| {
                 syn::Error::new(proc_macro2::Span::call_site(), "missing crate_path")
             })?,
@@ -242,13 +282,23 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
         .map(|(name, path)| (name.to_string(), path))
         .collect();
 
-    // Parse each method's metadata using the existing MetaMethod parser
+    // Parse each method's metadata using the existing MetaMethod parser. A C
+    // callback returns an associated type as an owned handle of its bound,
+    // which this wrapper's impl names as the associated type.
     let parsed_methods: Vec<crate::meta::MetaMethod> = inp
         .methods
         .iter()
         .map(|tokens| {
-            syn::parse2::<crate::meta::MetaMethod>(tokens.clone())
-                .expect("failed to parse method metadata in __generate_vtable")
+            let mut method = syn::parse2::<crate::meta::MetaMethod>(tokens.clone())
+                .expect("failed to parse method metadata in __generate_vtable");
+            if let crate::meta::MetaReturn::Value(tp)
+            | crate::meta::MetaReturn::Result { ok: Some(tp), .. } = &mut method.ret
+                && let Some(associated) = &tp.associated
+            {
+                let bound_wrapper = format_ident!("Vtable{}", associated.bound);
+                tp.bridge_type = syn::parse_quote! { #bound_wrapper<'static> };
+            }
+            method
         })
         .collect();
 
@@ -636,6 +686,51 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
         .iter()
         .filter_map(|m| crate::c_abi::assert_foreign_method(m, &local_token));
 
+    // An associated value lives as long as the callback that returned it. A
+    // `'static` bound leaves only `'static` callbacks able to implement the
+    // trait, but only in builds where that associated type exists.
+    let static_cfgs: Vec<_> = inp
+        .associated_types
+        .iter()
+        .filter(|a| a.requires_static)
+        .map(|a| &a.cfg)
+        .collect();
+    let static_always = static_cfgs.iter().any(|cfg| cfg.is_none());
+    let static_predicates: Vec<_> = static_cfgs.iter().filter_map(|cfg| cfg.as_ref()).collect();
+    let wrapper_impl = |impl_lifetime: proc_macro2::TokenStream,
+                        wrapper_lifetime: proc_macro2::TokenStream| {
+        let associated_impls = inp.associated_types.iter().map(|a| {
+            let AssociatedTypeInput {
+                name, bound, cfg, ..
+            } = a;
+            let bound_wrapper = format_ident!("Vtable{bound}");
+            let cfg_attr = crate::meta::cfg_predicate_attr(cfg.as_ref());
+            quote! { #cfg_attr type #name = #bound_wrapper<#wrapper_lifetime>; }
+        });
+        quote! {
+            impl #impl_lifetime #trait_path #trait_generics for #wrapper<#wrapper_lifetime> {
+                #(#associated_impls)*
+                #(#own_method_impls)*
+            }
+        }
+    };
+    let wrapper_impls = if static_always {
+        wrapper_impl(quote! {}, quote! { 'static })
+    } else if inp.associated_types.is_empty() {
+        wrapper_impl(quote! {}, quote! { '_ })
+    } else if static_predicates.is_empty() {
+        wrapper_impl(quote! { <'__ffier_callback> }, quote! { '__ffier_callback })
+    } else {
+        let static_impl = wrapper_impl(quote! {}, quote! { 'static });
+        let any_impl = wrapper_impl(quote! { <'__ffier_callback> }, quote! { '__ffier_callback });
+        quote! {
+            #[cfg(any(#(#static_predicates),*))]
+            #static_impl
+            #[cfg(not(any(#(#static_predicates),*)))]
+            #any_impl
+        }
+    };
+
     let output = quote! {
         #[repr(C)]
         pub struct #vtable_struct {
@@ -656,9 +751,7 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
             #(#borrowed_return_asserts)*
             #(#foreign_assertions)*
 
-            impl #trait_path #trait_generics for #wrapper<'_> {
-                #(#own_method_impls)*
-            }
+            #wrapper_impls
 
         };
     };
