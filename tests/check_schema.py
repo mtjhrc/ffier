@@ -169,6 +169,26 @@ def check_schema(schema_path: Path) -> None:
     assert guarantees("traits", "ThreadBackend") == {"send": True, "sync": True}
     assert guarantees("traits", "Fruit") == {}
 
+    factory = traits["ScreenFactory"]
+    assert factory["associated_types"] == [{"name": "Instance", "bound": "Screen"}]
+    factory_methods = {method["name"]: method for method in factory["methods"]}
+    instance = {"type": "Screen", "associated_type": "Instance"}
+    assert factory_methods["create"]["ret"]["ok"] == instance
+    assert factory_methods["create"]["ret"]["c_convention"] == "handle_or_null"
+    assert factory_methods["primary"]["ret"] == {"return_kind": "value", **instance}
+    # No Rust caller can receive an associated type through trait dispatch.
+    assert "ffi_name" not in factory_methods["create"]
+    assert "ffi_name" not in factory_methods["primary"]
+    assert factory_methods["screen_count"]["ffi_name"] == "ft_screen_factory_screen_count"
+    board = next(
+        item
+        for item in schema["trait_impls"]
+        if item["trait_name"] == "ScreenFactory" and item["struct_name"] == "Board"
+    )
+    assert board["associated_types"] == [{"name": "Instance", "type": "Panel"}]
+    board_create = next(method for method in board["methods"] if method["name"] == "create")
+    assert board_create["ret"]["ok"] == {"type": "Panel"}
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate generated ffier schema")

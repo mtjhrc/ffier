@@ -274,6 +274,11 @@ pub struct TypeRef {
     /// pointer C's `T a[N]` parameter decays to. Arrays are never returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_len: Option<usize>,
+    /// Set on a trait method's return of `Self::{name}`, an associated type
+    /// of the trait. `type_name` is then the exported trait bounding it, and
+    /// the value crosses as an owned handle of that trait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub associated_type: Option<String>,
 }
 
 /// How a type is accessed at a usage site.
@@ -338,7 +343,10 @@ impl TypeRef {
             let element = self.array_element().render(use_static);
             return self.with_ref(format!("[{element}; {len}]"), use_static);
         }
-        let mut s = self.type_name.clone();
+        let mut s = match &self.associated_type {
+            Some(name) => format!("Self::{name}"),
+            None => self.type_name.clone(),
+        };
         if !self.type_args.is_empty() {
             let args: Vec<String> = self
                 .type_args
@@ -512,7 +520,10 @@ pub struct Method {
     pub params: Vec<Param>,
     pub ret: Return,
     /// C FFI function name (e.g. `"ft_widget_get_count"`, `"ft_fruit_eat"`).
-    pub ffi_name: String,
+    /// `None` for a trait method returning an associated type: its return
+    /// type depends on the implementor, so no trait dispatch function exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffi_name: Option<String>,
     /// Present only for trait definition methods (from `#[ffier::export]` on a trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trait_definition: Option<TraitMethodDefinition>,
@@ -520,6 +531,16 @@ pub struct Method {
     /// `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
+}
+
+impl Method {
+    /// The C function of a method that always has one: a method of an
+    /// exported type or of a trait impl.
+    pub fn required_ffi_name(&self) -> &str {
+        self.ffi_name
+            .as_deref()
+            .unwrap_or_else(|| panic!("method `{}` has no C function", self.name))
+    }
 }
 
 /// Extra fields that only exist on trait *definition* methods
@@ -989,6 +1010,9 @@ pub struct ImplementableTrait {
     /// implementations and foreign callers must uphold these guarantees.
     #[serde(default, skip_serializing_if = "ThreadSafety::is_empty")]
     pub thread_safety: ThreadSafety,
+    /// Associated types, which methods may return as `Self::{name}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<AssociatedType>,
     pub methods: Vec<Method>,
     /// Number of methods that belong to this trait (not supertrait methods).
     pub own_method_count: usize,
@@ -1001,6 +1025,20 @@ pub struct ImplementableTrait {
     /// Conditional compilation predicate gating this trait. `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
+}
+
+/// An associated type of an exported trait.
+///
+/// A C implementation returns it as an owned handle of `bound`, made with
+/// `{prefix}_vtable_handle_new` and the bound trait's type tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssociatedType {
+    pub name: String,
+    /// The exported trait the type implements — key into `type_registry`.
+    pub bound: String,
+    /// The type is declared `'static`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_static: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,10 +1061,21 @@ pub struct TraitImpl {
     /// Lifetime args on the struct.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub struct_lifetime_args: Vec<String>,
+    /// The type the impl gives each associated type of the trait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<AssociatedTypeBinding>,
     pub methods: Vec<Method>,
     /// Conditional compilation predicate gating this trait impl. `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
+}
+
+/// `type {name} = {type_ref};` in an exported trait impl.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssociatedTypeBinding {
+    pub name: String,
+    #[serde(flatten)]
+    pub type_ref: TypeRef,
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,11 +1376,17 @@ impl Library {
         }
         for tr in &self.traits {
             refs.insert(tr.name.as_str());
+            refs.extend(tr.associated_types.iter().map(|a| a.bound.as_str()));
             collect_from_methods(&tr.methods, &mut refs);
         }
         for ti in &self.trait_impls {
             refs.insert(ti.trait_name.as_str());
             refs.insert(ti.struct_name.as_str());
+            refs.extend(
+                ti.associated_types
+                    .iter()
+                    .map(|a| a.type_ref.type_name.as_str()),
+            );
             collect_from_methods(&ti.methods, &mut refs);
         }
 
@@ -1474,6 +1529,7 @@ mod lifetime_tests {
             optional: false,
             owned: false,
             array_len: None,
+            associated_type: None,
         };
 
         // Only the type blessed as bytes has a writable C typedef next to it.

@@ -234,6 +234,11 @@ has to stay distinguishable from an output the callee never wrote.
 See [value struct returns](docs/value-struct-returns.md) for all four
 signatures, the write order, and the caller contract.
 
+An exported trait can declare associated types bounded by another exported
+trait, such as a factory returning `Self::Instance`. A C implementation
+returns a vtable object of the bound trait. See
+[associated types](docs/associated-types.md).
+
 Export a diverging operation with `-> !` or `-> Never`. An operation that
 returns only on error can use `Result<Never, E>`. Define `Never` as an alias
 for `()` or `!`. See [never returns](docs/never-returns.md).

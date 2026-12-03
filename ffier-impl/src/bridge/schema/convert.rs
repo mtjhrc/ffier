@@ -194,6 +194,15 @@ pub(super) fn convert_implementable(
         own_method_count: meta.own_method_count,
         num_slots: meta.num_slots,
         no_vtable: meta.no_vtable,
+        associated_types: meta
+            .associated_types
+            .iter()
+            .map(|a| ffier_schema::AssociatedType {
+                name: a.name.to_string(),
+                bound: a.bound.to_string(),
+                requires_static: a.requires_static,
+            })
+            .collect(),
         cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
     })
 }
@@ -216,6 +225,16 @@ pub(super) fn convert_trait_impl(
             .iter()
             .map(|m| convert_method(m, r, None, handle_types, type_registry, value_types))
             .collect::<syn::Result<_>>()?,
+        associated_types: meta
+            .associated_types
+            .iter()
+            .map(|(name, ty)| {
+                Ok(ffier_schema::AssociatedTypeBinding {
+                    name: name.to_string(),
+                    type_ref: r.type_ref_from_syn(ty)?,
+                })
+            })
+            .collect::<syn::Result<_>>()?,
         cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
     })
 }
@@ -233,12 +252,17 @@ fn convert_method(
     value_types: &HashSet<String>,
 ) -> syn::Result<ffier_schema::Method> {
     let (ffi_name, trait_definition) = match &meta.context {
-        MetaMethodContext::Exportable { ffi_name, .. } => (r.ffi_fn_name(ffi_name), None),
+        MetaMethodContext::Exportable { ffi_name, .. } => (Some(r.ffi_fn_name(ffi_name)), None),
         MetaMethodContext::Trait {
             has_default, index, ..
         } => {
             let prefix = parent_ffi_prefix.expect("trait method requires parent_ffi_prefix");
-            let ffi_name = r.ffi_fn_name(&format!("{prefix}{}", meta.name));
+            // A Rust caller has no C type to receive an associated type as, so
+            // such a method is a vtable slot only.
+            let ffi_name = meta
+                .associated_return()
+                .is_none()
+                .then(|| r.ffi_fn_name(&format!("{prefix}{}", meta.name)));
             let td = ffier_schema::TraitMethodDefinition {
                 index: *index,
                 has_default: *has_default,
@@ -330,6 +354,7 @@ fn convert_param(
                     optional: false,
                     owned: false,
                     array_len: None,
+                    associated_type: None,
                 },
                 format!("const {str_c}*"),
             )
@@ -431,6 +456,7 @@ fn self_type_ref(meta: &MetaMethod) -> ffier_schema::TypeRef {
         optional: false,
         owned: false,
         array_len: None,
+        associated_type: None,
     }
 }
 
@@ -442,8 +468,21 @@ fn convert_return(
     handle_types: &HashSet<String>,
     value_types: &HashSet<String>,
 ) -> syn::Result<ffier_schema::Return> {
-    // Schema type refs come from the Rust types, not the bridge types.
-    let type_ref = |tp: &MetaTypePair| r.type_ref_from_syn(&tp.rust_type);
+    // Schema type refs come from the Rust types, not the bridge types. An
+    // associated type crosses as an owned handle of the trait it implements.
+    let type_ref = |tp: &MetaTypePair| match &tp.associated {
+        Some(associated) => Ok(ffier_schema::TypeRef {
+            type_name: associated.bound.to_string(),
+            ref_kind: ffier_schema::RefKind::None,
+            ref_lifetime: None,
+            type_args: vec![],
+            optional: false,
+            owned: false,
+            array_len: None,
+            associated_type: Some(associated.name.to_string()),
+        }),
+        None => r.type_ref_from_syn(&tp.rust_type),
+    };
     let optional_inner_ref = |tp: &MetaTypePair| {
         let inner = option_inner(&tp.rust_type).expect("optional value is an Option");
         r.type_ref_from_syn(inner)

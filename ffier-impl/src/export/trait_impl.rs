@@ -16,6 +16,7 @@ use crate::{
         MethodInfo, MethodMetaKind, ParamInfo, emit_method_meta, parse_method_sig,
         validate_callback_generics,
     },
+    types::replace_self_projections,
 };
 
 pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> TokenStream {
@@ -92,6 +93,19 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
     let helper_mod_name = format_ident!("_ffier_impl_{trait_snake}_for_{struct_snake}");
     let mut ctx = AliasContext::new(helper_mod_name.clone());
 
+    // An exported method returns the bound type itself, not `Self::X`.
+    let associated_types: Vec<(syn::Ident, Type)> = input
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ImplItem::Type(ty) => Some((ty.ident.clone(), ty.ty.clone())),
+            _ => None,
+        })
+        .collect();
+    let associated_meta = associated_types
+        .iter()
+        .map(|(name, ty)| quote! { (#name, (#ty)) });
+
     // Extract methods, skipping any marked with #[ffier(skip)].
     let methods: Vec<MethodInfo> = {
         let mut ms = Vec::new();
@@ -115,9 +129,13 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
                 .to_compile_error()
                 .into();
             }
+            let mut sig = method.sig.clone();
+            if let syn::ReturnType::Type(_, ret) = &mut sig.output {
+                replace_self_projections(ret, &associated_types);
+            }
             // trait_impl methods are concrete overrides, not defaults
             match parse_method_sig(
-                &method.sig,
+                &sig,
                 &method.attrs,
                 &mut ctx,
                 None,
@@ -191,6 +209,7 @@ pub(super) fn trait_impl_inner(input: ItemImpl, export_cfg: &ExportCfg) -> Token
                     lifetimes = (#(#lifetime_idents),*),
                     trait_lifetime_args = [#(#trait_lt_args),*],
                     struct_lifetime_args = [#(#struct_lt_args),*],
+                    associated_types = [#(#associated_meta),*],
                     methods = [#(#method_meta),*],
                     #cfg_pred_tokens
                 } $(, $($rest)*)? }

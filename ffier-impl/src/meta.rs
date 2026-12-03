@@ -211,6 +211,26 @@ pub struct MetaTypePair {
     pub foreign_crate: Option<TokenStream>,
     /// C typedef name for the foreign handle type (e.g. `"FlForeignConfig"`).
     pub foreign_c_name: Option<String>,
+    /// Set when the type is `Self::X`, an associated type of the trait whose
+    /// method returns it.
+    pub associated: Option<MetaAssociatedReturn>,
+}
+
+/// A trait method's return of `Self::{name}`, which implements the exported
+/// trait `bound`.
+#[derive(Clone)]
+pub struct MetaAssociatedReturn {
+    pub name: Ident,
+    pub bound: Ident,
+}
+
+/// An associated type declared by an exported trait.
+pub struct MetaAssociatedType {
+    pub name: Ident,
+    /// The exported trait every implementation's type implements.
+    pub bound: Ident,
+    /// Declared with a `'static` bound.
+    pub requires_static: bool,
 }
 
 pub struct MetaMethod {
@@ -319,6 +339,17 @@ impl MetaMethod {
     /// Return `#[cfg(PRED)]` token stream if this method has a cfg predicate.
     pub fn cfg_attr(&self) -> Option<TokenStream> {
         cfg_predicate_attr(self.cfg.as_ref())
+    }
+
+    /// The associated type this trait method returns, alone or as a `Result`'s
+    /// success type.
+    pub fn associated_return(&self) -> Option<&MetaAssociatedReturn> {
+        match &self.ret {
+            MetaReturn::Value(tp) | MetaReturn::Result { ok: Some(tp), .. } => {
+                tp.associated.as_ref()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -609,6 +640,7 @@ pub struct MetaImplementable {
     pub wrapper_name: TokenStream,
     /// Lifetime parameters on the trait definition (e.g. `[a]` for `trait Snapshot<'a>`).
     pub trait_lifetimes: Vec<Ident>,
+    pub associated_types: Vec<MetaAssociatedType>,
     pub methods: Vec<MetaMethod>,
     /// Number of methods that belong to this trait (not supertrait methods).
     /// The first `own_method_count` entries in `methods` are this trait's
@@ -653,6 +685,8 @@ pub struct MetaTraitImpl {
     /// or `[]` from `impl<'a> Trait<'a> for Widget`). Used to correctly parameterize the struct
     /// in generated impl blocks — only the struct's own lifetimes, not the impl block's.
     pub struct_lifetime_args: Vec<String>,
+    /// `type X = T;` items of the impl, as written.
+    pub associated_types: Vec<(Ident, syn::Type)>,
     pub methods: Vec<MetaMethod>,
     /// `#[cfg(...)]` predicate for the entire trait impl. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -990,7 +1024,8 @@ impl syn::parse::Parse for MetaMethod {
     }
 }
 
-/// Parse `bridge_type = (...), rust_type = (...), [foreign_crate = (...),] [foreign_c_name = (...),]` type pair.
+/// Parse `bridge_type = (...), rust_type = (...), [foreign_crate = (...),] [foreign_c_name = (...),]
+/// [associated = (Name, Bound),]` type pair.
 fn parse_type_pair(input: ParseStream) -> syn::Result<MetaTypePair> {
     expect_key(input, "bridge_type")?;
     let bridge_type = parse_parenthesized_type(input)?;
@@ -1028,11 +1063,30 @@ fn parse_type_pair(input: ParseStream) -> syn::Result<MetaTypePair> {
     } else {
         None
     };
+    // Optional: associated = (Name, Bound),
+    let associated = if input.peek(Ident)
+        && input
+            .fork()
+            .parse::<Ident>()
+            .is_ok_and(|id| id == "associated")
+    {
+        expect_key(input, "associated")?;
+        let content;
+        syn::parenthesized!(content in input);
+        let name: Ident = content.parse()?;
+        content.parse::<Token![,]>()?;
+        let bound: Ident = content.parse()?;
+        parse_comma(input)?;
+        Some(MetaAssociatedReturn { name, bound })
+    } else {
+        None
+    };
     Ok(MetaTypePair {
         bridge_type,
         rust_type,
         foreign_crate,
         foreign_c_name,
+        associated,
     })
 }
 
@@ -1550,6 +1604,23 @@ impl syn::parse::Parse for MetaImplementable {
         let trait_lifetimes = parse_parenthesized_list(input, |inner| inner.parse::<Ident>())?;
         parse_comma(input)?;
 
+        expect_key(input, "associated_types")?;
+        let associated_types = parse_bracketed_list(input, |inner| {
+            let content;
+            syn::parenthesized!(content in inner);
+            let name: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let bound: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let requires_static = parse_bool(&content)?;
+            Ok(MetaAssociatedType {
+                name,
+                bound,
+                requires_static,
+            })
+        })?;
+        parse_comma(input)?;
+
         expect_key(input, "vtable_methods")?;
         let methods = parse_bracketed_list(input, |inner| inner.parse::<MetaMethod>())?;
         parse_comma(input)?;
@@ -1605,6 +1676,7 @@ impl syn::parse::Parse for MetaImplementable {
             type_tag,
             wrapper_name,
             trait_lifetimes,
+            associated_types,
             methods,
             own_method_count,
             num_slots,
@@ -1664,6 +1736,17 @@ impl syn::parse::Parse for MetaTraitImpl {
         let struct_lifetime_args = parse_bracketed_list(input, parse_string)?;
         parse_comma(input)?;
 
+        expect_key(input, "associated_types")?;
+        let associated_types = parse_bracketed_list(input, |inner| {
+            let content;
+            syn::parenthesized!(content in inner);
+            let name: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let ty = parse_parenthesized_type(&content)?;
+            Ok((name, ty))
+        })?;
+        parse_comma(input)?;
+
         expect_key(input, "methods")?;
         let methods = parse_bracketed_list(input, |inner| inner.parse::<MetaMethod>())?;
         parse_comma(input)?;
@@ -1679,6 +1762,7 @@ impl syn::parse::Parse for MetaTraitImpl {
             lifetimes,
             trait_lifetime_args,
             struct_lifetime_args,
+            associated_types,
             methods,
             cfg_predicate,
         })

@@ -593,6 +593,13 @@ fn emit_vtable_section(
 // Exported type methods + destroy
 // ---------------------------------------------------------------------------
 
+/// The methods that have a C function, with its name.
+fn with_c_functions(methods: &[Method]) -> impl Iterator<Item = (&Method, &str)> {
+    methods
+        .iter()
+        .filter_map(|m| Some((m, m.ffi_name.as_deref()?)))
+}
+
 fn emit_type_section(
     out: &mut Header,
     ty: &ExportedType,
@@ -604,11 +611,11 @@ fn emit_type_section(
 
     let c_name = lib.c_type_of(&ty.name);
 
-    for m in &ty.methods {
+    for (m, ffi_name) in with_c_functions(&ty.methods) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &m.doc, &m.ret, "");
             let (ret_type, params_str) = build_c_declaration_parts(c_name, m, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 
@@ -635,11 +642,11 @@ fn emit_trait_impl_section(
 ) {
     let struct_c_name = find_type_c_name(lib, &ti.struct_name);
 
-    for m in &ti.methods {
+    for (m, ffi_name) in with_c_functions(&ti.methods) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &[], &m.ret, "");
             let (ret_type, params_str) = build_dispatch_declaration_parts(&struct_c_name, m, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 }
@@ -660,11 +667,11 @@ fn emit_dispatch_section(
     let handle_c_name = lib.c_type_of(&tr.name);
 
     // Only emit dispatch for own methods (not supertrait methods)
-    for m in tr.methods.iter().take(tr.own_method_count) {
+    for (m, ffi_name) in with_c_functions(&tr.methods[..tr.own_method_count]) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &m.doc, &m.ret, "");
             let (ret_type, params_str) = build_dispatch_declaration_parts(handle_c_name, m, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 
@@ -1083,7 +1090,36 @@ fn emit_doc_comment(out: &mut Header, doc: &[String], ret: &Return, indent: &str
     }
 }
 
-/// The result contract of a fallible callback slot.
+/// The handle a callback slot returns for an associated type: the library
+/// takes ownership and accepts only a vtable object of the bound trait.
+fn associated_return_lines(ret: &Return, lib: &Library) -> Vec<String> {
+    let returned = match ret {
+        Return::Value(tr) | Return::Result { ok: Some(tr), .. } => tr,
+        _ => return vec![],
+    };
+    let Some(name) = &returned.associated_type else {
+        return vec![];
+    };
+    let bound = &returned.type_name;
+    let tag = lib
+        .traits
+        .iter()
+        .find(|tr| tr.name == *bound)
+        .map_or("its type tag", |tr| tr.type_tag_constant.as_str());
+    vec![
+        format!(
+            "Self::{name}: the library takes ownership of the returned {}.",
+            lib.c_type_of(bound)
+        ),
+        format!(
+            "Create it with {}_vtable_handle_new({tag}, ...);",
+            lib.prefix
+        ),
+        "any other handle aborts.".to_string(),
+    ]
+}
+
+/// The result contract of a callback slot.
 fn emit_callback_error_contract(out: &mut Header, ret: &Return, lib: &Library) {
     let error_lines = |err_type: &str| {
         let err = lib.c_type_of(err_type);
@@ -1127,9 +1163,15 @@ fn emit_callback_error_contract(out: &mut Header, ret: &Return, lib: &Library) {
             }
         }
         Return::ResultNeverOk { err_type } => Vec::from(error_lines(err_type)),
-        _ => return,
+        _ => vec![],
     };
-    let (first, rest) = lines.split_first().expect("contract has lines");
+    let lines: Vec<String> = associated_return_lines(ret, lib)
+        .into_iter()
+        .chain(lines)
+        .collect();
+    let Some((first, rest)) = lines.split_first() else {
+        return;
+    };
     out.push_str(&format!("    /* {first}"));
     for line in rest {
         out.push_str(&format!("\n     * {line}"));

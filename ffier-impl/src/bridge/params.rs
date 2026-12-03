@@ -196,6 +196,27 @@ pub(super) fn convert_params(
             .collect()
     };
 
+    // `dyn Trait` must name every associated type, so only concrete dispatch
+    // can take a trait that has them.
+    for (p, _) in impl_trait_params
+        .iter()
+        .zip(&effective_dispatch)
+        .filter(|(_, dynamic)| **dynamic)
+    {
+        if trait_map
+            .get(&p.trait_name)
+            .and_then(|info| info.implementable.as_ref())
+            .is_some_and(|imp| !imp.associated_types.is_empty())
+        {
+            let msg = format!(
+                "ffier: param `{}` needs vtable dispatch, but trait `{}` has associated \
+                 types; use `#[ffier(dispatch = concrete)]`",
+                p.name, p.trait_name,
+            );
+            return Err(quote! { compile_error!(#msg); });
+        }
+    }
+
     // Dynamic dispatch: keep owned values owned and borrow references directly.
     // For &/&mut params, borrow the handle directly.
     let mut vtable_pre_bindings: Vec<TokenStream2> = Vec::new();

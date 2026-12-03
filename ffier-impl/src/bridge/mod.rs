@@ -288,6 +288,61 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         }
     }
 
+    // A C implementation returns an associated type as a handle of its bound,
+    // and the library hands such a handle back as the bound's vtable wrapper.
+    for (trait_name, info) in &trait_map {
+        let Some(implementable) = &info.implementable else {
+            continue;
+        };
+        for associated in &implementable.associated_types {
+            let bound = associated.bound.to_string();
+            if !trait_map
+                .get(&bound)
+                .is_some_and(|b| b.implementable.is_some() && b.has_vtable())
+            {
+                let message = format!(
+                    "ffier: `{trait_name}::{}` is bound by `{bound}`, which must be an \
+                     exported trait with a vtable registered as `trait {bound}` in \
+                     library_definition!",
+                    associated.name,
+                );
+                return quote! { compile_error!(#message); };
+            }
+        }
+    }
+    for item in &trait_impls {
+        let meta: MetaTraitImpl = syn::parse2(item.clone()).expect("validated trait impl metadata");
+        let Some(implementable) = trait_map
+            .get(&meta.trait_name.to_string())
+            .and_then(|info| info.implementable.as_ref())
+        else {
+            continue;
+        };
+        for (name, ty) in &meta.associated_types {
+            let Some(associated) = implementable
+                .associated_types
+                .iter()
+                .find(|a| a.name == *name)
+            else {
+                continue;
+            };
+            let bound = associated.bound.to_string();
+            let ty_name = crate::meta::type_last_name(crate::types::unwrap_invisible_group(ty))
+                .unwrap_or_default();
+            if !trait_map
+                .get(&bound)
+                .is_some_and(|b| b.has_concrete(&ty_name))
+            {
+                let message = format!(
+                    "ffier: `{} for {}` sets `{name}` to `{ty_name}`, which must be an \
+                     exported type with an exported `impl {bound} for {ty_name}`",
+                    meta.trait_name, meta.struct_name,
+                );
+                return quote! { compile_error!(#message); };
+            }
+        }
+    }
+
     // Build error map: error name → (type_tag, path)
     let error_map: ErrorMap = {
         let mut map = ErrorMap::new();
