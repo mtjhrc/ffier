@@ -3,6 +3,10 @@ pub struct Counter {
     value: i32,
 }
 
+mod aliases {
+    pub type Counter = super::Counter;
+}
+
 impl Default for Counter {
     fn default() -> Self {
         Self::new()
@@ -21,6 +25,10 @@ impl self::Counter {
 
     pub fn get(&self) -> i32 {
         self.value
+    }
+
+    pub fn formatted_value(&self) -> Box<str> {
+        self.value.to_string().into_boxed_str()
     }
 }
 
@@ -49,7 +57,7 @@ impl Doubler {
         Self
     }
 
-    pub fn double(&self, counter: &Counter) -> i32 {
+    pub fn double(&self, counter: &aliases::Counter) -> i32 {
         counter.value * 2
     }
 

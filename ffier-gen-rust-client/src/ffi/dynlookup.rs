@@ -9,7 +9,7 @@ use crate::cfg::emit_cfg_attr;
 use super::loading::symbol_to_variant;
 use super::{ExternFn, SymbolInfo};
 
-/// Emit a single dynlookup-binding shim using its cache in the ffi module.
+/// Emit a single dynlookup binding using its cache in the loading module.
 /// Pushes symbol info into `symbols` for the enum/require generation.
 pub(super) fn emit_dynlookup_shim(
     out: &mut String,
@@ -40,7 +40,7 @@ pub(super) fn emit_dynlookup_shim(
     let args_str = arg_names.join(", ");
 
     // Shim function
-    let vis = if f.public { "pub " } else { "" };
+    let vis = if f.public { "pub " } else { "pub(super) " };
     emit_cfg_attr(out, cfg);
     writeln!(out, "#[cfg(not(feature = \"ffier-strong\"))]").unwrap();
     writeln!(out, "#[allow(non_snake_case)]").unwrap();
@@ -55,7 +55,21 @@ pub(super) fn emit_dynlookup_shim(
     let variant = symbol_to_variant(name);
     writeln!(
         out,
-        "    unsafe {{ (ffi::__ffier_symbol(ffi::Symbol::{variant}, &ffi::__symbols::{upper}))({args_str}) }}"
+        "    unsafe {{ (super::ffier::__ffier_symbol(super::ffier::Symbol::{variant}, &super::ffier::__symbols::{upper}))({args_str}) }}"
+    )
+    .unwrap();
+    writeln!(out, "}}").unwrap();
+
+    // Resolve the symbol without calling it. A wrapper does this before it
+    // gives up ownership of any argument, so a missing symbol panics while the
+    // caller still owns everything it passed.
+    emit_cfg_attr(out, cfg);
+    writeln!(out, "#[cfg(not(feature = \"ffier-strong\"))]").unwrap();
+    writeln!(out, "#[allow(non_snake_case, dead_code)]").unwrap();
+    writeln!(out, "pub(super) fn {name}__resolve() {{").unwrap();
+    writeln!(
+        out,
+        "    let _ = super::ffier::__ffier_symbol(super::ffier::Symbol::{variant}, &super::ffier::__symbols::{upper});"
     )
     .unwrap();
     writeln!(out, "}}").unwrap();

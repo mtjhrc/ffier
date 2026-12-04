@@ -8,8 +8,10 @@ mod alias;
 mod attrs;
 mod bitflags;
 mod bridge;
+mod c_abi;
 mod cfg;
 mod contracts;
+mod conv;
 mod error;
 mod export;
 mod ffi_traits;
@@ -53,13 +55,12 @@ pub fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Define a `bitflags!` type and export it for FFI.
 ///
-/// Wraps the `bitflags!` macro invocation: the type is always defined,
-/// and the FFI metadata (FfiType impl, schema entry) is gated behind
-/// the specified Cargo feature.
+/// Wraps the `bitflags!` macro invocation: the type is always defined, and
+/// its FFI metadata is only used once a `library_definition!` registers it,
+/// which the crate gates behind its FFI feature.
 ///
 /// ```ignore
 /// ffier::export_bitflags! {
-///     if = "ffi",
 ///     bitflags::bitflags! {
 ///         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 ///         pub struct Permissions: u32 {
@@ -83,6 +84,9 @@ pub fn export_bitflags(input: TokenStream) -> TokenStream {
 /// `Variant` or `Variant()` syntax; generated clients preserve that choice.
 /// Generated fieldless `Display` uses this static message, not native `Display`.
 /// Keep both messages consistent to avoid confusing differences across FFI.
+/// Mark at most one variant `#[ffier(unknown)]` to make it the catch-all that
+/// generated clients map unrecognized codes to; its fields must all be opaque.
+/// Without one, the client panics on those codes.
 ///
 /// ```ignore
 /// #[derive(ffier::FfiError)]

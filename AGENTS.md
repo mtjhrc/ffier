@@ -81,7 +81,29 @@ ffier::generate_bridge!(external = mylib::__ffier_ft_metadata,
 Methods in the proc-macro token stream carry an explicit `method_kind` tag:
 
 - `method_kind = definition` — trait definition method. Carries `index`, `has_default`, `raw_handle`.
-- `method_kind = impl` — concrete method (struct impl or trait impl). Carries `ffi_name`, `replaces_self`.
+- `method_kind = impl` — concrete method (struct impl or trait impl). Carries `ffi_name`, `returns_self`.
+
+## Ownership across the boundary
+
+Freeing memory on the wrong side of the boundary is the most common bug class
+in this project. **The Rust library and the generated Rust client have
+different allocators, even though both are Rust** (the library is a separate
+cdylib with its own global allocator; the same holds for C callers). So
+whichever side allocates a value must also free it: by its own drop, or
+through a function it exports (`{prefix}_str_free`, `{prefix}_path_free`,
+`{prefix}_error_destroy`, a vtable's `drop`). Never rebuild a `Box`, `String`
+or `Vec` from memory the other side allocated. The client once did exactly
+that with a library's `Box<str>`.
+
+In every change and review, for each value crossing the boundary (params,
+returns, out-params, errors, callbacks, slices, arrays, value structs,
+aliases), check:
+
+- the side that frees it is the side that allocated it;
+- ownership moves exactly once on every path (errors, panics, early returns,
+  a missing dynamic symbol), with no double free and no leak;
+- the contract is stated where the caller reads it (C header, generated Rust
+  signature, docs).
 
 ## Testing
 

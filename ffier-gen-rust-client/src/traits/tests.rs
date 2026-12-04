@@ -9,6 +9,7 @@ use super::implementation::forwarder_cfg;
 fn default_dispatch_preserves_trait_names_ending_in_vtable() {
     let mut library = Library::from_json(
         r#"{
+                "metadata":{"version":"0.4.0"},
                 "prefix":"test", "type_registry":{}, "exported_types":[],
                 "errors":[], "trait_impls":[],
                 "traits":[{
@@ -36,7 +37,7 @@ fn default_dispatch_preserves_trait_names_ending_in_vtable() {
         let mut output = String::new();
         emit_default_dispatch_body(&mut output, method, &library, &library.traits[0], 1, 0);
         assert!(output.contains(&format!("__ffier_vtable_{name}::<Self>()")));
-        assert!(output.contains(&format!("&'static {vtable}")));
+        assert!(output.contains(&format!("&'static ffi::{vtable}")));
         assert!(!output.contains("__ffier_vtable_Screen::<Self>()"));
     }
 }
@@ -54,7 +55,7 @@ fn default_and_override(
         method_lifetimes: Vec::new(),
         params: Vec::new(),
         ret: ffier_schema::Return::Void,
-        ffi_name: "probe_go".into(),
+        ffi_name: Some("probe_go".into()),
         trait_definition: Some(ffier_schema::TraitMethodDefinition {
             index: 0,
             has_default,
@@ -68,6 +69,7 @@ fn default_and_override(
         trait_lifetime_args: Vec::new(),
         struct_lifetime_args: Vec::new(),
         methods: vec![method(override_cfg, false)],
+        associated_types: Vec::new(),
         cfg: None,
     };
     (method(default_cfg, true), ti)

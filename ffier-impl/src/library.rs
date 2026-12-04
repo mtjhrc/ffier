@@ -97,16 +97,7 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
                 // Helper module re-export for qualified paths
                 let helper_mod_name =
                     format_ident!("_ffier_{}", camel_to_snake(&last_ident.to_string()));
-                if path.segments.len() > 1 {
-                    let helper_mod_path = replace_last_segment(path, &helper_mod_name);
-                    reexport_invocations.push(maybe_cfg_wrap(
-                        cfg,
-                        quote! {
-                            #[doc(hidden)]
-                            pub use #helper_mod_path;
-                        },
-                    ));
-                }
+                reexport_invocations.extend(reexport_helper_mod(path, &helper_mod_name, cfg));
             }
             LibraryEntry::TaggedTrait(path, tag) => {
                 let last_ident = path_last_ident(path);
@@ -136,23 +127,18 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
                 let trait_reexport = format_ident!("__ffier_reexport_trait_{last_ident}");
 
                 if is_external {
-                    // Trait reexport — unconditional (chain needs it).
-                    reexport_invocations.push(quote! {
-                        #[doc(hidden)]
-                        pub use #path as #trait_reexport;
-                    });
-
-                    // Helper module re-export — cfg-gated (only exists when feature is on).
-                    let trait_snake = camel_to_snake(&last_ident.to_string());
-                    let helper_mod_name = format_ident!("_ffier_vtable_{trait_snake}");
-                    let helper_mod_path = replace_last_segment(path, &helper_mod_name);
                     reexport_invocations.push(maybe_cfg_wrap(
                         cfg,
                         quote! {
                             #[doc(hidden)]
-                            pub use #helper_mod_path;
+                            pub use #path as #trait_reexport;
                         },
                     ));
+
+                    // Helper module re-export — cfg-gated (only exists when feature is on).
+                    let trait_snake = camel_to_snake(&last_ident.to_string());
+                    let helper_mod_name = format_ident!("_ffier_vtable_{trait_snake}");
+                    reexport_invocations.extend(reexport_helper_mod(path, &helper_mod_name, cfg));
                 }
 
                 // Shim paths: wrapper and trait are at the library root (from @on_library_export)
@@ -181,83 +167,17 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
                 ));
                 shim_names.push(shim_name.clone());
             }
-            LibraryEntry::Enum(path) => {
+            LibraryEntry::Enum(path) | LibraryEntry::Bitflags(path) | LibraryEntry::Value(path) => {
                 let last_ident = path_last_ident(path);
-                let alias = meta_alias_for_type(path);
+                let (kind, alias, helper_pfx) = match &entry.entry {
+                    LibraryEntry::Enum(_) => ("enum", meta_alias_for_type(path), "_ffier_"),
+                    LibraryEntry::Bitflags(_) => ("bitflags", meta_alias_for_type(path), "_ffier_"),
+                    _ => ("value", value_meta_alias(path), "_ffier_value_"),
+                };
                 let alias_chain = to_chain_path(&alias);
 
-                // Shim macro — no type tag needed for enums
-                let shim_name = format_ident!("__ffier_enum_{prefix_str}_{last_ident}");
-                shim_macros.push(emit_library_shim(
-                    &shim_name,
-                    quote! {
-                        #alias_chain! { $prefix, 0, $callback $(, $($rest)*)? }
-                    },
-                ));
-
-                // @on_library_export generates the FfiType impl for the enum
-                reexport_invocations.push(maybe_cfg_wrap(
-                    cfg,
-                    quote! { #alias!(@on_library_export, 0u32, [#(#handle_type_idents),*], [#(#value_type_idents),*]); },
-                ));
-                shim_names.push(shim_name.clone());
-
-                // Helper module re-export for qualified paths
-                let helper_mod_name =
-                    format_ident!("_ffier_{}", camel_to_snake(&last_ident.to_string()));
-                if path.segments.len() > 1 {
-                    let helper_mod_path = replace_last_segment(path, &helper_mod_name);
-                    reexport_invocations.push(maybe_cfg_wrap(
-                        cfg,
-                        quote! {
-                            #[doc(hidden)]
-                            pub use #helper_mod_path;
-                        },
-                    ));
-                }
-            }
-            LibraryEntry::Bitflags(path) => {
-                let last_ident = path_last_ident(path);
-                let alias = meta_alias_for_type(path);
-                let alias_chain = to_chain_path(&alias);
-
-                // Shim macro — no type tag needed for bitflags
-                let shim_name = format_ident!("__ffier_bitflags_{prefix_str}_{last_ident}");
-                shim_macros.push(emit_library_shim(
-                    &shim_name,
-                    quote! {
-                        #alias_chain! { $prefix, 0, $callback $(, $($rest)*)? }
-                    },
-                ));
-
-                // @on_library_export generates the FfiType impl for the bitflags type
-                reexport_invocations.push(maybe_cfg_wrap(
-                    cfg,
-                    quote! { #alias!(@on_library_export, 0u32, [#(#handle_type_idents),*], [#(#value_type_idents),*]); },
-                ));
-                shim_names.push(shim_name.clone());
-
-                // Helper module re-export for qualified paths
-                let helper_mod_name =
-                    format_ident!("_ffier_{}", camel_to_snake(&last_ident.to_string()));
-                if path.segments.len() > 1 {
-                    let helper_mod_path = replace_last_segment(path, &helper_mod_name);
-                    reexport_invocations.push(maybe_cfg_wrap(
-                        cfg,
-                        quote! {
-                            #[doc(hidden)]
-                            pub use #helper_mod_path;
-                        },
-                    ));
-                }
-            }
-            LibraryEntry::Value(path) => {
-                let last_ident = path_last_ident(path);
-                let alias = value_meta_alias(path);
-                let alias_chain = to_chain_path(&alias);
-
-                // Shim macro — value structs carry no type tag.
-                let shim_name = format_ident!("__ffier_value_{prefix_str}_{last_ident}");
+                // Shim macro — these carry no type tag.
+                let shim_name = format_ident!("__ffier_{kind}_{prefix_str}_{last_ident}");
                 shim_macros.push(emit_library_shim(
                     &shim_name,
                     quote! {
@@ -274,17 +194,8 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
 
                 // Helper module re-export for qualified paths
                 let helper_mod_name =
-                    format_ident!("_ffier_value_{}", camel_to_snake(&last_ident.to_string()));
-                if path.segments.len() > 1 {
-                    let helper_mod_path = replace_last_segment(path, &helper_mod_name);
-                    reexport_invocations.push(maybe_cfg_wrap(
-                        cfg,
-                        quote! {
-                            #[doc(hidden)]
-                            pub use #helper_mod_path;
-                        },
-                    ));
-                }
+                    format_ident!("{helper_pfx}{}", camel_to_snake(&last_ident.to_string()));
+                reexport_invocations.extend(reexport_helper_mod(path, &helper_mod_name, cfg));
             }
             LibraryEntry::FreeFn(path) => {
                 let last_ident = path_last_ident(path);
@@ -507,6 +418,25 @@ fn path_last_ident(path: &syn::Path) -> &syn::Ident {
 }
 
 /// Replace the last segment of a path with a new ident.
+/// Re-export the helper module `helper_mod` beside a qualified `path`, so
+/// this crate's root can name it; a path in this crate's root needs none.
+fn reexport_helper_mod(
+    path: &syn::Path,
+    helper_mod: &syn::Ident,
+    cfg: Option<&LibraryEntryCfg>,
+) -> Option<proc_macro2::TokenStream> {
+    (path.segments.len() > 1).then(|| {
+        let helper_mod_path = replace_last_segment(path, helper_mod);
+        maybe_cfg_wrap(
+            cfg,
+            quote! {
+                #[doc(hidden)]
+                pub use #helper_mod_path;
+            },
+        )
+    })
+}
+
 fn replace_last_segment(path: &syn::Path, new_last: &syn::Ident) -> syn::Path {
     let mut result = path.clone();
     let last = result.segments.last_mut().unwrap();

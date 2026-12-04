@@ -8,16 +8,18 @@ use proc_macro2::TokenStream as TokenStream2;
 use syn::spanned::Spanned;
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable,
-    MetaParamKind, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
+    MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable, MetaParamKind,
+    MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
 };
 
+mod checks;
 mod convert;
 mod types;
 
+pub(super) use checks::TypeChecks;
 use convert::{
-    convert_bitflags, convert_enum, convert_error, convert_exportable, convert_free_fn,
-    convert_implementable, convert_trait_impl, convert_value_struct,
+    convert_enum, convert_error, convert_exportable, convert_free_fn, convert_implementable,
+    convert_trait_impl, convert_value_struct,
 };
 use types::CTypeResolver;
 
@@ -211,7 +213,7 @@ fn build_schema(
         .collect::<syn::Result<_>>()?;
     let bitflags_parsed: Vec<_> = bitflags_constants
         .iter()
-        .map(|item| syn::parse2::<MetaBitflags>(item.clone()))
+        .map(|item| syn::parse2::<MetaEnum>(item.clone()))
         .collect::<syn::Result<_>>()?;
     let free_fns_parsed: Vec<_> = free_fns
         .iter()
@@ -242,206 +244,56 @@ fn build_schema(
     // Build type registry
     let mut registry = SchemaRegistry::default();
 
-    // Primitives
-    for (name, c_type) in &[
-        ("i8", "int8_t"),
-        ("i16", "int16_t"),
-        ("i32", "int32_t"),
-        ("i64", "int64_t"),
-        ("u8", "uint8_t"),
-        ("u16", "uint16_t"),
-        ("u32", "uint32_t"),
-        ("u64", "uint64_t"),
-        ("f32", "float"),
-        ("f64", "double"),
-        ("isize", "ssize_t"),
-        ("usize", "size_t"),
+    // Primitives and builtins; builtins use the primitives prefix for C names.
+    use ffier_schema::{Blessing, TypeKind};
+    let pfx = |name: &str| format!("{prim_type_pfx}{name}");
+    let primitive = |c_type: String| TypeKind::Primitive { c_type };
+    let alias = |of: &str| TypeKind::Alias {
+        alias_of: of.into(),
+    };
+    #[rustfmt::skip]
+    let primitives = [
+        ("i8", "int8_t"), ("i16", "int16_t"), ("i32", "int32_t"), ("i64", "int64_t"),
+        ("u8", "uint8_t"), ("u16", "uint16_t"), ("u32", "uint32_t"), ("u64", "uint64_t"),
+        ("f32", "float"), ("f64", "double"), ("isize", "ssize_t"), ("usize", "size_t"),
         ("bool", "bool"),
         (ffier_schema::C_VOID_PTR, "void*"),
         (ffier_schema::C_VOID_CONST_PTR, "const void*"),
-    ] {
-        registry.register(
-            name,
-            ffier_schema::TypeEntry {
-                kind: ffier_schema::TypeKind::Primitive {
-                    c_type: c_type.to_string(),
-                },
-                type_tag: None,
-                bless: None,
-                lifetime_params: vec![],
-            },
-            RegistrySource::Declaration,
-            proc_macro2::Span::call_site(),
-        )?;
+    ]
+    .map(|(name, c_type)| (name, primitive(c_type.into()), None, None));
+    // Each with the lifetime a borrow carries.
+    #[rustfmt::skip]
+    let builtins = [
+        ("str", TypeKind::String { c_name: pfx("Str") }, Blessing::Str, None),
+        ("[u8]", TypeKind::Bytes { c_name: pfx("Bytes") }, Blessing::Bytes, None),
+        // Framework types — ABI scaffolding used by generators.
+        ("FfierResult", primitive(pfx("Result")), Blessing::Result, None),
+        (ffier_schema::PATH_TYPE, TypeKind::Bytes { c_name: pfx("Path") }, Blessing::Path, None),
+        ("FfierVtableHandle", primitive(pfx("VtableHandle")), Blessing::VtableHandle, None),
+        ("FfierObject", primitive(pfx("Object")), Blessing::Object, None),
+        // Std type aliases
+        ("RawFd", primitive("int".into()), Blessing::RawFd, None),
+        ("BorrowedFd", alias("RawFd"), Blessing::BorrowedFd, Some("fd")),
+        ("OwnedFd", alias("RawFd"), Blessing::OwnedFd, None),
+        ("RawHandle", primitive("HANDLE".into()), Blessing::RawHandle, None),
+        ("BorrowedHandle", alias("RawHandle"), Blessing::BorrowedHandle, Some("handle")),
+        ("OwnedHandle", alias("RawHandle"), Blessing::OwnedHandle, None),
+    ]
+    .map(|(name, kind, bless, borrow)| (name, kind, Some(bless), borrow));
+    for (name, kind, bless, borrow) in primitives.into_iter().chain(builtins) {
+        let lifetime_params = Vec::from_iter(borrow.map(|name: &str| LifetimeParam {
+            name: name.into(),
+            variance: Some(LifetimeVariance::Covariant),
+        }));
+        let entry = ffier_schema::TypeEntry {
+            kind,
+            type_tag: None,
+            bless,
+            lifetime_params,
+        };
+        let span = proc_macro2::Span::call_site();
+        registry.register(name, entry, RegistrySource::Declaration, span)?;
     }
-
-    // Builtins — use primitives prefix for C names
-    registry.register(
-        "str",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::String {
-                c_name: format!("{prim_type_pfx}Str"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::Str),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "[u8]",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Bytes {
-                c_name: format!("{prim_type_pfx}Bytes"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::Bytes),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-
-    // Framework types — ABI scaffolding used by generators.
-    registry.register(
-        "FfierResult",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Primitive {
-                c_type: format!("{prim_type_pfx}Result"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::Result),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        ffier_schema::PATH_TYPE,
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Bytes {
-                c_name: format!("{prim_type_pfx}Path"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::Path),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "FfierVtableHandle",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Primitive {
-                c_type: format!("{prim_type_pfx}VtableHandle"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::VtableHandle),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "FfierObject",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Primitive {
-                c_type: format!("{prim_type_pfx}Object"),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::Object),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-
-    // Std type aliases
-    registry.register(
-        "RawFd",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Primitive {
-                c_type: "int".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::RawFd),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "BorrowedFd",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Alias {
-                alias_of: "RawFd".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::BorrowedFd),
-            lifetime_params: vec![LifetimeParam {
-                name: "fd".into(),
-                variance: Some(LifetimeVariance::Covariant),
-            }],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "OwnedFd",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Alias {
-                alias_of: "RawFd".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::OwnedFd),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "RawHandle",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Primitive {
-                c_type: "void *".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::RawHandle),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "BorrowedHandle",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Alias {
-                alias_of: "RawHandle".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::BorrowedHandle),
-            lifetime_params: vec![LifetimeParam {
-                name: "handle".into(),
-                variance: Some(LifetimeVariance::Covariant),
-            }],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
-    registry.register(
-        "OwnedHandle",
-        ffier_schema::TypeEntry {
-            kind: ffier_schema::TypeKind::Alias {
-                alias_of: "RawHandle".to_string(),
-            },
-            type_tag: None,
-            bless: Some(ffier_schema::Blessing::OwnedHandle),
-            lifetime_params: vec![],
-        },
-        RegistrySource::Declaration,
-        proc_macro2::Span::call_site(),
-    )?;
 
     // Enum constants
     for e in &enums_parsed {
@@ -490,7 +342,16 @@ fn build_schema(
                 },
                 type_tag: None,
                 bless: None,
-                lifetime_params: vec![],
+                // A value struct's lifetimes are borrows, not identity: C sees
+                // the same `#[repr(C)]` bytes for every `'a`.
+                lifetime_params: value
+                    .lifetimes
+                    .iter()
+                    .map(|lt| LifetimeParam {
+                        name: lt.to_string(),
+                        variance: None,
+                    })
+                    .collect(),
             },
             RegistrySource::Declaration,
             value.name.span(),
@@ -599,7 +460,7 @@ fn build_schema(
         )?;
     }
 
-    // Self sentinel — methods returning Self are void at C ABI level.
+    // Self sentinel for annotated returns with no success value in the C ABI.
     registry.register(
         ffier_schema::SELF_TYPE,
         ffier_schema::TypeEntry {
@@ -620,7 +481,7 @@ fn build_schema(
     {
         let mut record_foreign = |tp: &MetaTypePair| -> syn::Result<()> {
             if let Some(fc) = &tp.foreign_crate {
-                let type_ref = resolver.type_ref_from_tokens(&tp.rust_type)?;
+                let type_ref = resolver.type_ref_from_syn(&tp.rust_type)?;
                 let type_name = type_ref.type_name;
                 let crate_path = fc.to_string().replace(' ', "");
                 let entry = ffier_schema::TypeEntry {
@@ -693,7 +554,7 @@ fn build_schema(
         .collect();
     let bitflags_constants: Vec<_> = bitflags_parsed
         .iter()
-        .map(|bf| convert_bitflags(bf, &resolver))
+        .map(|bf| convert_enum(bf, &resolver))
         .collect();
     let value_structs: Vec<_> = value_structs_parsed
         .iter()
@@ -723,6 +584,9 @@ fn build_schema(
         .collect::<syn::Result<_>>()?;
 
     let mut library = ffier_schema::Library {
+        metadata: ffier_schema::Metadata {
+            version: ffier_schema::SCHEMA_VERSION.to_string(),
+        },
         prefix: prefix.to_string(),
         primitives_prefix: primitives_prefix.map(|s| s.to_string()),
         type_registry,

@@ -13,12 +13,15 @@
 
 mod cfg;
 
+use std::collections::{HashMap, HashSet};
+
+use cfg::Header;
 pub use cfg::UnspecifiedFeatures;
 
 use ffier_schema::{
-    AbiOutParam, AbiReturn, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
+    AbiOutParam, AbiReturn, Blessing, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
     FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, RefKind, Return,
-    TraitImpl,
+    TraitImpl, TypeRef,
 };
 
 /// Options controlling C header generation.
@@ -57,11 +60,13 @@ pub struct Options {
 
 /// Generate a C header string from a library schema.
 ///
-/// Returns an error for unsupported predicates or conflicting assumptions.
+/// Returns an error for an incompatible schema version, unsupported predicates,
+/// or conflicting assumptions.
 pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, String> {
-    cfg::validate_library(lib)?;
+    lib.validate_version()?;
+    cfg::validate_library(lib, guard)?;
     let assumptions = cfg::Assumptions::new(&lib.prefix, opts)?;
-    let mut out = String::new();
+    let mut out = Header::default();
     let fn_pfx = format!("{}_", lib.prefix);
 
     // Header guard + includes
@@ -73,9 +78,15 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     out.push_str("#include <string.h>\n");
     out.push_str("#if defined(__APPLE__)\n#include <TargetConditionals.h>\n#endif\n");
     out.push_str("#ifndef _WIN32\n#include <sys/types.h>\n#else\n");
+    // The schema keeps `RawHandle` only when a declaration passes a `HANDLE`.
+    if lib.blessed(Blessing::RawHandle).is_some() {
+        out.push_str("#include <windows.h>\n");
+    }
     // TODO: avoid defining names without a library prefix.
     out.push_str("#define ssize_t intptr_t\n#endif\n");
     out.push('\n');
+    // C++ callers see the declarations with C linkage.
+    out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
     // Handle typedefs — error types first.
     for err in &lib.errors {
@@ -156,45 +167,15 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     // Utility functions
     emit_utility_functions(&mut out, &fn_pfx, lib, opts);
 
-    out.push('\n');
+    out.push_str("\n#ifdef __cplusplus\n}\n#endif\n\n");
     out.push_str(&format!("#endif /* {guard} */\n"));
-    Ok(out)
+    Ok(out.finish())
 }
 
 /// Emit fixed-layout value structs, dependencies first so nested structs are
 /// already defined when they're used as inline fields.
-fn emit_value_structs(out: &mut String, lib: &Library, assumptions: &cfg::Assumptions) {
-    fn visit<'a>(
-        value: &'a ffier_schema::ValueStruct,
-        lib: &'a Library,
-        visiting: &mut std::collections::HashSet<&'a str>,
-        emitted: &mut std::collections::HashSet<&'a str>,
-        ordered: &mut Vec<&'a ffier_schema::ValueStruct>,
-    ) {
-        if emitted.contains(value.name.as_str()) || !visiting.insert(value.name.as_str()) {
-            return;
-        }
-        for field in &value.fields {
-            if lib.is_value_struct(&field.type_ref.type_name)
-                && let Some(dependency) = lib
-                    .value_structs
-                    .iter()
-                    .find(|candidate| candidate.name == field.type_ref.type_name)
-            {
-                visit(dependency, lib, visiting, emitted, ordered);
-            }
-        }
-        visiting.remove(value.name.as_str());
-        emitted.insert(value.name.as_str());
-        ordered.push(value);
-    }
-
-    let mut visiting = std::collections::HashSet::new();
-    let mut emitted = std::collections::HashSet::new();
-    let mut ordered = Vec::new();
-    for value in &lib.value_structs {
-        visit(value, lib, &mut visiting, &mut emitted, &mut ordered);
-    }
+fn emit_value_structs(out: &mut Header, lib: &Library, assumptions: &cfg::Assumptions) {
+    let ordered = lib.value_structs_in_dependency_order();
     if ordered.is_empty() {
         return;
     }
@@ -202,11 +183,11 @@ fn emit_value_structs(out: &mut String, lib: &Library, assumptions: &cfg::Assump
     for value in ordered {
         cfg::block(out, assumptions, value.cfg.as_ref(), |out| {
             out.push_str("typedef struct {\n");
+            let mut names = CNames::new(&[]);
             for field in &value.fields {
                 out.push_str(&format!(
-                    "    {} {};\n",
-                    lib.c_type_of_ref(&field.type_ref),
-                    field.name
+                    "    {};\n",
+                    lib.c_field_declarator(&field.type_ref, &names.of(&field.name))
                 ));
             }
             out.push_str(&format!("}} {};\n\n", value.c_name));
@@ -240,7 +221,7 @@ pub fn generate_from_file(
 /// multiple headers share the same `primitives_prefix`, whichever is
 /// included first defines the types.
 fn emit_shared_types(
-    out: &mut String,
+    out: &mut Header,
     prim_upper_pfx: &str,
     fn_pfx: &str,
     lib: &Library,
@@ -431,16 +412,28 @@ fn emit_shared_types(
     // str_free — uses the library prefix, NOT the primitives prefix.
     // Each library has its own allocator so str_free must be library-specific.
     let str_free_fn = format!("{fn_pfx}str_free");
-    out.push_str("/* Free an owned string returned by the library */\n");
+    out.push_str(
+        "/* Free an owned string this library returned. Passing one back into\n \
+         * a function of this library instead hands it over. NULL is a no-op. */\n",
+    );
     write_decl(out, "void", &str_free_fn, &format!("{str_c} s"), opts);
     out.push('\n');
+    if let Some(path_c) = &path_c {
+        let path_free_fn = format!("{fn_pfx}path_free");
+        out.push_str(
+            "/* Free an owned path this library returned. Passing one back into\n \
+             * a function of this library instead hands it over. NULL is a no-op. */\n",
+        );
+        write_decl(out, "void", &path_free_fn, &format!("{path_c} p"), opts);
+        out.push('\n');
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Enum constants
 // ---------------------------------------------------------------------------
 
-fn emit_enum_section(out: &mut String, en: &EnumType) {
+fn emit_enum_section(out: &mut Header, en: &EnumType) {
     emit_section_header(out, &en.name);
     for v in &en.variants {
         out.push_str(&format!("#define {} {}\n", v.c_name, v.value));
@@ -451,7 +444,7 @@ fn emit_enum_section(out: &mut String, en: &EnumType) {
 // Error code constants
 // ---------------------------------------------------------------------------
 
-fn emit_error_section(out: &mut String, err: &ErrorType, lib: &Library) {
+fn emit_error_section(out: &mut Header, err: &ErrorType, lib: &Library) {
     emit_section_header(out, &err.name);
     let type_tag = lib.type_registry[&err.name]
         .type_tag
@@ -468,7 +461,7 @@ fn emit_error_section(out: &mut String, err: &ErrorType, lib: &Library) {
 // Trait typedefs with implementor lists
 // ---------------------------------------------------------------------------
 
-fn emit_trait_typedefs(out: &mut String, lib: &Library) {
+fn emit_trait_typedefs(out: &mut Header, lib: &Library) {
     // Build a map: trait_name → vec of implementor C names
     let mut trait_implementors: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
@@ -508,7 +501,7 @@ fn emit_trait_typedefs(out: &mut String, lib: &Library) {
 // ---------------------------------------------------------------------------
 
 fn emit_vtable_section(
-    out: &mut String,
+    out: &mut Header,
     tr: &ImplementableTrait,
     lib: &Library,
     assumptions: &cfg::Assumptions,
@@ -548,18 +541,23 @@ fn emit_vtable_section(
 
     // Emit virtual method slots after drop at struct position 0.
     // Method index N occupies struct position N+1.
+    let mut slot_names = CNames::new(&["_num_slots", "_reserved1", "_reserved2", "drop"]);
     for slot in 0..tr.num_slots {
         if let Some(variants) = methods_by_index.get(&slot) {
             for m in variants {
                 cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
                     // Build the function pointer signature
                     let mut params = vec!["void* self_data".to_string()];
-                    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+                    let ret_type =
+                        push_params_and_return(&m.params, &m.ret, lib, &["self_data"], &mut params);
 
                     let params_str = params.join(", ");
                     emit_doc_comment(out, &[], &m.ret, "    ");
                     emit_callback_error_contract(out, &m.ret, lib);
-                    out.push_str(&format!("    {ret_type} (*{})({params_str});\n", m.name));
+                    out.push_str(&format!(
+                        "    {ret_type} (*{})({params_str});\n",
+                        slot_names.of(&m.name)
+                    ));
                 });
             }
             // Keep the slot filled wherever no variant applies, so later slots
@@ -595,8 +593,15 @@ fn emit_vtable_section(
 // Exported type methods + destroy
 // ---------------------------------------------------------------------------
 
+/// The methods that have a C function, with its name.
+fn with_c_functions(methods: &[Method]) -> impl Iterator<Item = (&Method, &str)> {
+    methods
+        .iter()
+        .filter_map(|m| Some((m, m.ffi_name.as_deref()?)))
+}
+
 fn emit_type_section(
-    out: &mut String,
+    out: &mut Header,
     ty: &ExportedType,
     lib: &Library,
     opts: &Options,
@@ -606,12 +611,11 @@ fn emit_type_section(
 
     let c_name = lib.c_type_of(&ty.name);
 
-    for m in &ty.methods {
+    for (m, ffi_name) in with_c_functions(&ty.methods) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &m.doc, &m.ret, "");
-            let (ret_type, params_str) =
-                build_c_declaration_parts(c_name, m, ty.replaces_self_by_value, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            let (ret_type, params_str) = build_c_declaration_parts(c_name, m, lib);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 
@@ -630,7 +634,7 @@ fn emit_type_section(
 // ---------------------------------------------------------------------------
 
 fn emit_trait_impl_section(
-    out: &mut String,
+    out: &mut Header,
     ti: &TraitImpl,
     lib: &Library,
     opts: &Options,
@@ -638,11 +642,11 @@ fn emit_trait_impl_section(
 ) {
     let struct_c_name = find_type_c_name(lib, &ti.struct_name);
 
-    for m in &ti.methods {
+    for (m, ffi_name) in with_c_functions(&ti.methods) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &[], &m.ret, "");
             let (ret_type, params_str) = build_dispatch_declaration_parts(&struct_c_name, m, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 }
@@ -652,7 +656,7 @@ fn emit_trait_impl_section(
 // ---------------------------------------------------------------------------
 
 fn emit_dispatch_section(
-    out: &mut String,
+    out: &mut Header,
     tr: &ImplementableTrait,
     lib: &Library,
     opts: &Options,
@@ -663,11 +667,11 @@ fn emit_dispatch_section(
     let handle_c_name = lib.c_type_of(&tr.name);
 
     // Only emit dispatch for own methods (not supertrait methods)
-    for m in tr.methods.iter().take(tr.own_method_count) {
+    for (m, ffi_name) in with_c_functions(&tr.methods[..tr.own_method_count]) {
         cfg::block(out, assumptions, m.cfg.as_ref(), |out| {
             emit_doc_comment(out, &m.doc, &m.ret, "");
             let (ret_type, params_str) = build_dispatch_declaration_parts(handle_c_name, m, lib);
-            write_decl(out, &ret_type, &m.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, ffi_name, &params_str, opts);
         });
     }
 
@@ -686,7 +690,7 @@ fn emit_dispatch_section(
 // ---------------------------------------------------------------------------
 
 fn emit_free_functions(
-    out: &mut String,
+    out: &mut Header,
     functions: &[FreeFunction],
     lib: &Library,
     opts: &Options,
@@ -699,14 +703,9 @@ fn emit_free_functions(
             emit_doc_comment(out, &f.doc, &f.ret, "");
 
             let mut params: Vec<String> = Vec::new();
-            let ret_type = push_params_and_return(&f.params, &f.ret, lib, &mut params);
+            let ret_type = push_params_and_return(&f.params, &f.ret, lib, &[], &mut params);
 
-            let params_str = if params.is_empty() {
-                "void".to_string()
-            } else {
-                params.join(", ")
-            };
-            write_decl(out, &ret_type, &f.ffi_name, &params_str, opts);
+            write_decl(out, &ret_type, &f.ffi_name, &params.join(", "), opts);
         });
     }
 }
@@ -715,7 +714,7 @@ fn emit_free_functions(
 // Utility functions
 // ---------------------------------------------------------------------------
 
-fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &Options) {
+fn emit_utility_functions(out: &mut Header, fn_pfx: &str, lib: &Library, opts: &Options) {
     let result_c = blessed_c_type(lib, ffier_schema::Blessing::Result);
     if !lib.errors.is_empty() {
         out.push_str("/* Create an owned fieldless error; returns NULL for payload variants or unknown codes.\n");
@@ -744,6 +743,9 @@ fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &
     let result_name_cstr_fn = format!("{fn_pfx}result_name_cstr");
     out.push_str("/* Raw variant name, independent of the static message or native Display. */\n");
     write_decl(out, &str_c, &result_name_fn, &format!("{result_c} r"), opts);
+    out.push_str(
+        "/* The same name as a NUL-terminated string, valid while the library is loaded. */\n",
+    );
     write_decl(
         out,
         "const char*",
@@ -768,16 +770,124 @@ fn emit_utility_functions(out: &mut String, fn_pfx: &str, lib: &Library, opts: &
 
 /// Append C parameter strings for a list of schema params.
 /// Uses `c_params` from the schema for Slice types (no guessing).
-fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
+/// What happens to a value passed by value, when the callee takes it over: the
+/// C side must not use or release it afterwards, even when the call fails.
+fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
+    if type_ref.ref_kind != RefKind::None {
+        return None;
+    }
+    // Freed with this library's allocator, so only one it allocated will do.
+    if type_ref.owned {
+        return Some("one this library returned; consumed, also on failure");
+    }
+    let entry = lib.type_entry(&type_ref.type_name)?;
+    if entry.kind.is_handle() {
+        Some("consumed, also on failure")
+    } else if matches!(
+        entry.bless,
+        Some(Blessing::OwnedFd) | Some(Blessing::OwnedHandle)
+    ) {
+        Some("ownership moves to the callee, also on failure")
+    } else {
+        None
+    }
+}
+
+/// Whether C or C++ cannot read `name` as an identifier of its own: a keyword
+/// of either language; an object-like macro of a standard header,
+/// `<windows.h>` or a GNU dialect; a name without lowercase letters, the form
+/// macros take (`ERROR`, `NULL`); or a name C reserves (`_Bool`, `__x`).
+fn is_reserved(name: &str) -> bool {
+    const RESERVED: &str = concat!(
+        // Keywords of C (to C23) and C++ (to C++20).
+        "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t ",
+        "char32_t char8_t class co_await co_return co_yield compl concept const const_cast ",
+        "consteval constexpr constinit continue decltype default delete do double ",
+        "dynamic_cast else enum explicit export extern false float for friend goto if inline ",
+        "int long mutable namespace new noexcept not not_eq nullptr operator or or_eq private ",
+        "protected public register reinterpret_cast requires restrict return short signed ",
+        "sizeof static static_assert static_cast struct switch template this thread_local ",
+        "throw true try typedef typeid typename typeof typeof_unqual union unsigned using ",
+        "virtual void volatile wchar_t while xor xor_eq ",
+        // Macros of <stdio.h>, <errno.h>, <complex.h> and <stdnoreturn.h>.
+        "complex errno imaginary noreturn stderr stdin stdout ",
+        // Macros of <windows.h>.
+        "cdecl far hyper interface near pascal small ",
+        // Predefined by GNU C dialects.
+        "i386 linux unix",
+    );
+    RESERVED.split_whitespace().any(|reserved| reserved == name)
+        || !name.contains(|c: char| c.is_ascii_lowercase())
+        || name.starts_with("__")
+        || (name.strip_prefix('_'))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
+/// The C names of the Rust names one declaration declares: a function's
+/// parameters, a struct's fields or a vtable's slots. A Rust name keeps one C
+/// name, which gets `_` appended while it [is reserved](is_reserved) or
+/// another name of the declaration, including a generated one, has it.
+struct CNames {
+    assigned: HashMap<String, String>,
+    taken: HashSet<String>,
+}
+
+impl CNames {
+    fn new(generated: &[&str]) -> Self {
+        let taken = generated.iter().map(|name| name.to_string()).collect();
+        Self {
+            assigned: HashMap::new(),
+            taken,
+        }
+    }
+
+    fn of(&mut self, name: &str) -> String {
+        if let Some(ident) = self.assigned.get(name) {
+            return ident.clone();
+        }
+        let ident = self.fresh(name);
+        self.assigned.insert(name.to_string(), ident.clone());
+        ident
+    }
+
+    /// A C name for a name the declaration generates, such as a slice's
+    /// `*_len`: one no other name of the declaration has.
+    fn fresh(&mut self, name: &str) -> String {
+        let mut ident = name.to_string();
+        if is_reserved(name) {
+            ident.push('_');
+        }
+        while !self.taken.insert(ident.clone()) {
+            ident.push('_');
+        }
+        ident
+    }
+}
+
+fn format_c_params(params: &[Param], lib: &Library, generated: &[&str], out: &mut Vec<String>) {
+    let mut names = CNames::new(generated);
     for p in params {
         match &p.param_type {
             ParamType::Regular(type_ref) => {
                 let c_type = lib.c_type_of_ref(type_ref);
-                out.push(format!("{} {}", c_type, p.name));
+                let comment = match ownership_note(type_ref, lib) {
+                    Some(note) => format!(" /* {note} */"),
+                    None => String::new(),
+                };
+                out.push(format!("{} {}{comment}", c_type, names.of(&p.name)));
             }
             ParamType::Slice { c_params, .. } => {
                 for cp in c_params {
-                    out.push(format!("{} {}", cp.c_type, cp.name));
+                    out.push(format!("{} {}", cp.c_type, names.fresh(&cp.name)));
+                }
+            }
+            // `T name[N]`: an array declarator, which decays to the same
+            // element pointer the bridge's extern signature names.
+            ParamType::FixedArray { element } => {
+                let declarator = lib.c_param_declarator(element, &names.of(&p.name));
+                match ownership_note(element, lib) {
+                    Some(note) => out.push(format!("{declarator} /* each element: {note} */")),
+                    None => out.push(declarator),
                 }
             }
             ParamType::ImplTrait {
@@ -822,7 +932,7 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
                 out.push(format!(
                     "{} {} /* {} */",
                     c_type,
-                    p.name,
+                    names.of(&p.name),
                     requirements.join("; ")
                 ));
             }
@@ -836,26 +946,29 @@ fn format_c_params(params: &[Param], lib: &Library, out: &mut Vec<String>) {
 
 /// Build the components of a C function declaration for an exported method.
 /// Returns `(return_type, params_str)`.
-fn build_c_declaration_parts(
-    handle_c_name: &str,
-    m: &Method,
-    replaces_self_by_value: bool,
-    lib: &Library,
-) -> (String, String) {
+fn build_c_declaration_parts(handle_c_name: &str, m: &Method, lib: &Library) -> (String, String) {
     let mut params: Vec<String> = Vec::new();
 
     // Handle param (self)
     match m.receiver {
         Receiver::None => {}
-        Receiver::Value if replaces_self_by_value => {
-            params.push(format!("{handle_c_name}* handle"));
+        Receiver::Value if m.ret.replaces_self(&lib.type_registry) => {
+            params.push(format!(
+                "{handle_c_name}* handle /* replaced on success, set to NULL on failure */"
+            ));
         }
-        Receiver::Ref | Receiver::Mut | Receiver::Value => {
+        Receiver::Value => {
+            params.push(format!(
+                "{handle_c_name} handle /* consumed, also on failure */"
+            ));
+        }
+        Receiver::Ref | Receiver::Mut => {
             params.push(format!("{handle_c_name} handle"));
         }
     }
 
-    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+    let receiver: &[&str] = if params.is_empty() { &[] } else { &["handle"] };
+    let ret_type = push_params_and_return(&m.params, &m.ret, lib, receiver, &mut params);
 
     let params_str = params.join(", ");
     (ret_type, params_str)
@@ -869,7 +982,7 @@ fn build_dispatch_declaration_parts(
     lib: &Library,
 ) -> (String, String) {
     let mut params = vec![format!("{handle_c_name} handle")];
-    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &mut params);
+    let ret_type = push_params_and_return(&m.params, &m.ret, lib, &["handle"], &mut params);
 
     let params_str = params.join(", ");
     (ret_type, params_str)
@@ -879,14 +992,22 @@ fn build_dispatch_declaration_parts(
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Write a C function declaration, and optionally a `_fn` function-pointer typedef.
-fn write_decl(out: &mut String, ret_type: &str, fn_name: &str, params_str: &str, opts: &Options) {
+/// Write a C function declaration, optionally a `_fn` function-pointer
+/// typedef, and the blank line separating it from the next declaration.
+fn write_decl(out: &mut Header, ret_type: &str, fn_name: &str, params_str: &str, opts: &Options) {
+    // Before C23, `()` declares no prototype: the function would accept any arguments.
+    let params_str = if params_str.is_empty() {
+        "void"
+    } else {
+        params_str
+    };
     out.push_str(&format!("{ret_type} {fn_name}({params_str});\n"));
     if opts.fn_typedefs {
         out.push_str(&format!(
             "typedef {ret_type} (*{fn_name}_fn)({params_str});\n"
         ));
     }
+    out.push('\n');
 }
 
 /// Append a function's C params and return out-params to `out` (after any
@@ -895,27 +1016,39 @@ fn push_params_and_return(
     params: &[Param],
     ret: &Return,
     lib: &Library,
+    receiver: &[&str],
     out: &mut Vec<String>,
 ) -> String {
-    format_c_params(params, lib, out);
-    let (ret_type, extra_params) = format_return_and_out_params(ret, lib);
-    out.extend(extra_params);
+    let (ret_type, out_params) = format_return_and_out_params(ret, lib);
+    let generated: Vec<&str> = (receiver.iter().copied())
+        .chain(out_params.iter().map(|(_, name)| *name))
+        .collect();
+    format_c_params(params, lib, &generated, out);
+    out.extend(
+        out_params
+            .into_iter()
+            .map(|(pointee, name)| format!("{pointee}* {name}")),
+    );
     ret_type
 }
 
 /// Compute the C return type and any extra out-parameters for a method,
-/// following [`Return::c_abi`]. Returns `(c_return_type, extra_params_to_append)`.
-fn format_return_and_out_params(ret: &Return, lib: &Library) -> (String, Vec<String>) {
+/// following [`Return::c_abi`]. Returns the C return type and each out-parameter's
+/// pointee type and name.
+fn format_return_and_out_params(
+    ret: &Return,
+    lib: &Library,
+) -> (String, Vec<(String, &'static str)>) {
     let (abi_ret, out_params) = ret.c_abi(&lib.type_registry);
     let out_params = out_params
         .iter()
         .map(|p| match p {
-            AbiOutParam::Result(tr) => format!("{}* result", lib.c_type_of_ref(tr)),
-            AbiOutParam::ResultIsSome => "bool* result_is_some".to_string(),
-            AbiOutParam::ErrOut => {
-                let error_c = blessed_c_type(lib, ffier_schema::Blessing::ErrorTrait);
-                format!("{error_c}* err_out")
-            }
+            AbiOutParam::Result(tr) => (lib.c_type_of_ref(tr), "result"),
+            AbiOutParam::ResultIsSome => ("bool".to_string(), "result_is_some"),
+            AbiOutParam::ErrOut => (
+                blessed_c_type(lib, ffier_schema::Blessing::ErrorTrait),
+                "err_out",
+            ),
         })
         .collect();
     let ret_type = match abi_ret {
@@ -929,13 +1062,13 @@ fn format_return_and_out_params(ret: &Return, lib: &Library) -> (String, Vec<Str
     (ret_type, out_params)
 }
 
-fn emit_section_header(out: &mut String, name: &str) {
-    let dashes = "-".repeat(72usize.saturating_sub(6 + name.len()));
-    out.push_str(&format!("\n/* {name} {dashes} */\n\n"));
+fn emit_section_header(out: &mut Header, name: &str) {
+    let rule = "=".repeat(72);
+    out.push_str(&format!("\n/* {rule}\n * {name}\n * {rule} */\n\n"));
 }
 
 /// Include return contracts that the C signature cannot express.
-fn emit_doc_comment(out: &mut String, doc: &[String], ret: &Return, indent: &str) {
+fn emit_doc_comment(out: &mut Header, doc: &[String], ret: &Return, indent: &str) {
     let contract = match ret {
         Return::Never => Some(" Never returns."),
         Return::ResultNeverOk { .. } => Some(" Never returns unless an error has occurred."),
@@ -957,8 +1090,50 @@ fn emit_doc_comment(out: &mut String, doc: &[String], ret: &Return, indent: &str
     }
 }
 
-/// The result contract of a fallible callback slot.
-fn emit_callback_error_contract(out: &mut String, ret: &Return, lib: &Library) {
+/// The handle a callback slot returns for an associated type: the library
+/// takes ownership and accepts only a vtable object of the bound trait.
+fn associated_return_lines(ret: &Return, lib: &Library) -> Vec<String> {
+    let returned = match ret {
+        Return::Value(tr) | Return::Result { ok: Some(tr), .. } => tr,
+        _ => return vec![],
+    };
+    let Some(name) = &returned.associated_type else {
+        return vec![];
+    };
+    let bound = &returned.type_name;
+    let bound_trait = lib.traits.iter().find(|tr| tr.name == *bound);
+    let tag = bound_trait.map_or("its type tag", |tr| tr.type_tag_constant.as_str());
+    let mut lines = vec![
+        format!(
+            "Self::{name}: the library takes ownership of the returned {}.",
+            lib.c_type_of(bound)
+        ),
+        format!(
+            "Create it with {}_vtable_handle_new({tag}, ...);",
+            lib.prefix
+        ),
+        "any other handle aborts.".to_string(),
+    ];
+    // The bound's guarantees apply to the returned object: safe Rust relies on them.
+    if let Some(tr) = bound_trait {
+        if tr.thread_safety.send {
+            lines.push(
+                "It must be Send: the library may use and destroy it on another thread."
+                    .to_string(),
+            );
+        }
+        if tr.thread_safety.sync {
+            lines.push(
+                "It must be Sync: the library may call it from several threads at once."
+                    .to_string(),
+            );
+        }
+    }
+    lines
+}
+
+/// The result contract of a callback slot.
+fn emit_callback_error_contract(out: &mut Header, ret: &Return, lib: &Library) {
     let error_lines = |err_type: &str| {
         let err = lib.c_type_of(err_type);
         [
@@ -975,16 +1150,11 @@ fn emit_callback_error_contract(out: &mut String, ret: &Return, lib: &Library) {
         } => {
             let success = match c_convention {
                 // A NULL handle carries no result constant.
+                // Borrowed handle returns are rejected, so the handle is owned.
                 CResultConvention::HandleOrNull => {
                     let err = lib.c_type_of(err_type);
-                    // A borrowed ok handle stays owned by the callback.
-                    let handle = if ok.as_ref().is_some_and(|tr| tr.ref_kind != RefKind::None) {
-                        "a handle the callback keeps owning"
-                    } else {
-                        "an owned handle"
-                    };
                     vec![
-                        format!("On success, return {handle} and leave *err_out NULL."),
+                        "On success, return an owned handle and leave *err_out NULL.".to_string(),
                         format!("On error, return NULL and store an owned {err} in *err_out."),
                     ]
                 }
@@ -1006,9 +1176,15 @@ fn emit_callback_error_contract(out: &mut String, ret: &Return, lib: &Library) {
             }
         }
         Return::ResultNeverOk { err_type } => Vec::from(error_lines(err_type)),
-        _ => return,
+        _ => vec![],
     };
-    let (first, rest) = lines.split_first().expect("contract has lines");
+    let lines: Vec<String> = associated_return_lines(ret, lib)
+        .into_iter()
+        .chain(lines)
+        .collect();
+    let Some((first, rest)) = lines.split_first() else {
+        return;
+    };
     out.push_str(&format!("    /* {first}"));
     for line in rest {
         out.push_str(&format!("\n     * {line}"));

@@ -3,6 +3,7 @@
 use quote::{ToTokens, quote};
 
 use crate::meta::camel_to_upper_snake;
+use crate::types::unwrap_invisible_group;
 
 /// Context for C type resolution during schema conversion.
 pub(super) struct CTypeResolver {
@@ -66,15 +67,43 @@ impl CTypeResolver {
                 Ok(tr)
             }
 
-            // Box<str> → owned str.
-            syn::Type::Path(tp) if crate::types::is_box_str(tp) => Ok(ffier_schema::TypeRef {
-                type_name: "str".to_string(),
-                ref_kind: ffier_schema::RefKind::None,
-                ref_lifetime: None,
-                type_args: vec![],
-                optional: false,
-                owned: true,
-            }),
+            // [T; N] → recurse into T and record the length. This is the
+            // value-struct field case: the Rust layout *is* the C layout. As a
+            // parameter or return it is rejected later, because C decays an
+            // array argument while Rust passes the array as an aggregate.
+            syn::Type::Array(_) => {
+                if let Some(error) = crate::types::array_len_error(ty) {
+                    return Err(error);
+                }
+                let (elem, len) = crate::types::array_parts(ty).expect("array with literal length");
+                let mut tr = self.type_ref_from_syn(elem)?;
+                if tr.array_len.replace(len).is_some() {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "ffier does not support nested fixed-size arrays (`[[T; M]; N]`); \
+                         use a value struct for the inner array",
+                    ));
+                }
+                Ok(tr)
+            }
+
+            // Box<T> → owned T. Only a string or a path has an owned C form:
+            // bytes in an allocation the library takes back.
+            syn::Type::Path(tp) if let Some(inner) = crate::types::box_inner(tp) => {
+                let mut tr = self.type_ref_from_syn(inner)?;
+                let plain = tr.ref_kind == ffier_schema::RefKind::None
+                    && !tr.optional
+                    && !tr.owned
+                    && tr.array_len.is_none();
+                if !plain || !matches!(tr.type_name.as_str(), "str" | ffier_schema::PATH_TYPE) {
+                    return Err(syn::Error::new_spanned(
+                        ty,
+                        "ffier: `Box<T>` is only supported for `Box<str>` and `Box<Path>`",
+                    ));
+                }
+                tr.owned = true;
+                Ok(tr)
+            }
 
             // &T or &mut T — extract reference kind, lifetime, then recurse.
             syn::Type::Reference(ref_ty) => {
@@ -90,6 +119,27 @@ impl CTypeResolver {
                     syn::Type::Path(tp) => {
                         Ok(self.type_ref_from_path(&tp.path, ref_kind, ref_lifetime))
                     }
+                    // &[T; N]: the reference resolution above sets the borrow,
+                    // then the element carries the length.
+                    syn::Type::Array(_) => {
+                        let array_ty = unwrap_invisible_group(ref_ty.elem.as_ref());
+                        if let Some(error) = crate::types::array_len_error(array_ty) {
+                            return Err(error);
+                        }
+                        let (elem, len) =
+                            crate::types::array_parts(array_ty).expect("array with literal length");
+                        let mut tr = self.type_ref_from_syn(elem)?;
+                        if tr.array_len.replace(len).is_some() {
+                            return Err(syn::Error::new_spanned(
+                                array_ty,
+                                "ffier does not support nested fixed-size arrays \
+                                 (`[[T; M]; N]`); use a value struct for the inner array",
+                            ));
+                        }
+                        tr.ref_kind = ref_kind;
+                        tr.ref_lifetime = ref_lifetime;
+                        Ok(tr)
+                    }
                     // &[u8] slice — type name is "[u8]".
                     syn::Type::Slice(sl) => {
                         let elem_str = sl.elem.to_token_stream().to_string().replace(' ', "");
@@ -100,6 +150,8 @@ impl CTypeResolver {
                             type_args: vec![],
                             optional: false,
                             owned: false,
+                            array_len: None,
+                            associated_type: None,
                         })
                     }
                     // &str is a path and was handled above. Anything else
@@ -113,7 +165,6 @@ impl CTypeResolver {
             syn::Type::Path(tp) => {
                 Ok(self.type_ref_from_path(&tp.path, ffier_schema::RefKind::None, None))
             }
-
             // *mut c_void / *const c_void → opaque pointer primitives.
             syn::Type::Ptr(ptr) if is_c_void(&ptr.elem) => {
                 let type_name = if ptr.mutability.is_some() {
@@ -128,6 +179,8 @@ impl CTypeResolver {
                     type_args: vec![],
                     optional: false,
                     owned: false,
+                    array_len: None,
+                    associated_type: None,
                 })
             }
 
@@ -140,6 +193,8 @@ impl CTypeResolver {
                 type_args: vec![],
                 optional: false,
                 owned: false,
+                array_len: None,
+                associated_type: None,
             }),
 
             // Arrays, non-unit tuples, typed raw pointers, trait objects, bare
@@ -188,19 +243,9 @@ impl CTypeResolver {
             type_args,
             optional: false,
             owned: false,
+            array_len: None,
+            associated_type: None,
         }
-    }
-
-    /// Build a `TypeRef` from a `proc_macro2::TokenStream` by parsing it
-    /// as a `syn::Type` first. This is the primary entry point for converting
-    /// metadata type tokens to schema type references.
-    pub(super) fn type_ref_from_tokens(
-        &self,
-        tokens: &proc_macro2::TokenStream,
-    ) -> syn::Result<ffier_schema::TypeRef> {
-        let ty: syn::Type = syn::parse2(tokens.clone())
-            .unwrap_or_else(|e| panic!("failed to parse type tokens `{tokens}`: {e}"));
-        self.type_ref_from_syn(&ty)
     }
 }
 
@@ -223,16 +268,6 @@ fn unsupported_ffi_type(ty: &syn::Type) -> syn::Error {
              `*const c_void`, or a registered handle, value struct, enum, or bitflags type"
         ),
     )
-}
-
-/// Strip the invisible `Delimiter::None` groups `macro_rules!` puts around a
-/// `$t:ty` capture. They carry no syntax of their own; nesting can occur when a
-/// capture is itself substituted into another capture's tokens.
-fn unwrap_invisible_group(mut ty: &syn::Type) -> &syn::Type {
-    while let syn::Type::Group(group) = ty {
-        ty = &group.elem;
-    }
-    ty
 }
 
 /// Check if a `syn::Type` is `c_void` or `core::ffi::c_void` (any qualification).

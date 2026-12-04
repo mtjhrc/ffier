@@ -1,4 +1,4 @@
-//! expected-error: ffier value structs cannot be generic
+//! expected-error: ffier value structs support only lifetime parameters
 
 #[ffier::export]
 #[repr(C)]

@@ -53,13 +53,31 @@ pub trait Error {
     #[ffier(index = 1)]
     fn message(&self, writer: &mut impl PushStr);
 
+    /// The result constant of this error: its type tag and code packed into
+    /// one value.
+    ///
+    /// # Safety
+    /// `handle` must be a live handle of this error type.
     #[ffier(index = 2, raw_handle)]
-    #[allow(clippy::not_unsafe_ptr_arg_deref)]
-    fn result(handle: *const FfierHandle<Self>) -> u64
+    unsafe fn result(handle: *const FfierHandle<Self>) -> u64
     where
         Self: Sized,
     {
+        // SAFETY: the caller guarantees a live handle holding a `Self`.
         let h = unsafe { &*handle };
         ffier_result(h.type_tag, h.value.code())
     }
+}
+
+/// Build an owned path from UTF-16 code units: a Windows `wchar_t` string.
+///
+/// A `&Path` parameter takes the path's encoded `OsStr` bytes, which a C caller
+/// on Windows cannot produce from a wide string itself. A library registers
+/// this function (`fn ffier::builtins::path_from_wide`) so its C callers can
+/// convert one; the returned path is passed to the library's functions taking
+/// `&Path` and freed with `{prefix}_path_free`.
+#[ffier_impl::export(cfg = "windows")]
+pub fn path_from_wide(units: &[u16]) -> Box<std::path::Path> {
+    use std::os::windows::ffi::OsStringExt;
+    std::path::PathBuf::from(std::ffi::OsString::from_wide(units)).into_boxed_path()
 }

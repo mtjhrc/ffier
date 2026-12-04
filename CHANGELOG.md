@@ -2,33 +2,90 @@
 
 ## Unreleased
 
+## 0.4.0
+
 ### Breaking changes
 
-- Remove handle slices. Exported functions can no longer take or return
-  `&[&T]` / `&[T]` of handle (or other non-primitive) types. Borrowed
-  handle-slice returns could not preserve their source lifetimes. Such
-  signatures are now rejected with a compile error. This removes
-  `FfierObjectArray`, `ffier_object_array_get`, `ffier_object_array_free`, the
-  `{prefix}_free_object_array` symbol, the C `ObjectArray` /
-  `ObjectArrayEntry` typedefs and `*_OBJECT_ARRAY_GET` macro, the generated
-  Rust `ForeignSlice`, and the schema's `Return::ObjectArray` and
-  `Blessing::ObjectArray`. `&[&str]`, `&[u8]` and primitive slices are
-  unaffected.
-- Rename the schema's `ExportedType::is_builder_type` to
-  `replaces_self_by_value` and `Return::is_builder_self` to
+- Generated JSON schemas require `metadata.version` set to `"0.4.0"`. Both
+  generators reject other versions. The Rust client generator's `generate`
+  function now returns a `Result`.
+- Remove handle slices (`&[&T]` / `&[T]` of handles) and their C and Rust
+  support types.
+- Reject borrowed handle returns (`&H`, `Result<&H, E>`), aliases included.
+- `#[ffier(returns_self)]` selects receiver replacement per method; the
+  schema's type-wide flag is removed and `Return::is_builder_self` is renamed
   `Return::replaces_self`.
-- `library_definition!` no longer defines `FfiType`, `FfiHandle` and
-  `FfiBorrow` at the library crate root; the conversion traits now live in
-  `ffier`. Remove imports such as `use crate::{FfiBorrow, FfiType};` from
-  modules that define errors with typed payload fields; they are no longer
-  needed.
+- The conversion traits live in `ffier`; `library_definition!` no longer
+  defines them at the crate root.
+- Generated Rust clients expose raw symbols and vtable layouts under `ffi`.
+  Symbol loading and configuration move to the generated `ffier` module.
+- Generated Rust clients depend directly on `ffier-rt` under its package name.
+- Generated Rust clients take and return owned strings as `ffier::OwnedStr`,
+  freed through the library, instead of `Box<str>`.
+- Exported enums, bitflags and value structs defined in a submodule of another
+  crate need `#[ffier::reexport]` at that crate's root, like handles.
+- Reject exported `unsafe fn`s; `ffier::Error::result` is an `unsafe fn`.
+- `FfiError` rejects duplicate codes and messages containing NUL.
+- `#[ffier(skip)]` on an inherent method keeps it out of the FFI.
+- Generated client error enums are `#[non_exhaustive]`. A variant marked
+  `#[ffier(unknown)]` also receives the codes a client does not know.
+- Remove the generated client's unconstructible `Vtable{Trait}` types.
+- A null, uninitialized or mistyped handle aborts instead of being undefined
+  behaviour.
+- The schema's `Method.ffi_name` is optional: a trait method returning an
+  associated type has no trait dispatch function.
+
+### Added
+
+- Never-returning functions: `!`, `Never` and `Result<Never, E>`.
+- Associated types on exported traits, bounded by another exported trait. A C
+  implementation returns a vtable object of the bound trait.
+- A callback may report a payload-free error as its result constant alone.
+- Accept `Box<Path>`, freed with the new `{prefix}_path_free` (dropping
+  `ffier::OwnedPath` in Rust clients), and the Windows builtin
+  `ffier::builtins::path_from_wide`.
+- Accept slices of value structs, enums and bitflags.
+- Accept fixed-size arrays as value-struct fields and as parameters, borrowed
+  or owned.
+- Accept lifetime parameters on value structs.
+- The C header marks consumed handles and moved fds.
+- The C header declares its API `extern "C"` for C++ callers.
+
+### Changed
+
+- The C header separates declarations with blank lines, marks sections with
+  banners, and keeps consecutive declarations under one guard in one `#if`
+  block, with no empty blocks.
+- The C header declares Windows handles as `HANDLE` instead of `void *`, and
+  includes `<windows.h>` on Windows when a declaration passes one.
 
 ### Fixed
 
-- Accept `Result<&Handle, E>` in vtable-implementable traits. The vtable
-  caller now uses the handle-or-null convention that the schema and C header
-  already declared; previously the crate failed to compile with a "handle
-  detection mismatch" assertion.
+- A library without fallible functions or callbacks gets a C header: the schema
+  pruned the result, string and vtable handle types that every library's
+  utility functions name, and the generator panicked.
+- Exported bridges and trait helpers expand in the same order on every build.
+- The C header generator rejects a constant, primitives prefix or header guard
+  in its `{PREFIX}_CFG_*` guard macro namespace, such as `FT_CFG_FEATURE_X`
+  from `CfgFeature::X`; it changed which guarded declarations a consumer saw.
+- The C header declares a parameterless function `(void)`; before C23, `()`
+  declared no prototype, so a call with arguments compiled.
+- The C header appends `_` to a parameter, field or callback slot name that is
+  a C or C++ keyword, a likely macro (`stdin`, `linux`, `ERROR`), reserved
+  (`_Bool`), or already taken in its declaration (`handle` next to a method's
+  receiver, `new` next to `new_`).
+- `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
+  a new handle; they used to drop it.
+- The bridge checks that each type the schema names is the type it uses.
+- A callee replacing a `&mut` foreign handle argument aborts instead of
+  freeing the handle the caller still holds.
+- A `{NULL, 0}` string or byte slice reads as empty.
+- An exported trait method taking `self` by value is rejected with a clear
+  error instead of a bridge that does not compile.
+- A generated client resolves a symbol and boxes its callbacks before it
+  releases owned arguments.
+- A function returning a value that keeps a foreign handle argument's borrow
+  is rejected; the borrow pointed into the bridge's stack.
 
 ## 0.3.1
 

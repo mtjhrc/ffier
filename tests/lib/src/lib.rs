@@ -1,4 +1,4 @@
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, BorrowedFd, OwnedFd};
@@ -28,10 +28,38 @@ mod thread_tests {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../thread_client.rs"));
 }
 
+mod associated;
+#[cfg(feature = "ffi")]
+#[doc(hidden)]
+pub use associated::{
+    __ffier_meta_Screen_for_Mirror, __ffier_meta_Screen_for_Panel,
+    __ffier_meta_ScreenFactory_for_Board, __ffier_meta_ScreenFactory_for_Mirror,
+    _ffier_impl_screen_factory_for_board, _ffier_impl_screen_factory_for_mirror,
+    _ffier_impl_screen_for_mirror, _ffier_impl_screen_for_panel,
+};
+#[cfg_attr(feature = "ffi", ffier::reexport)]
+pub use associated::{Board, Compositor, Layered, Mirror, Panel, Screen, ScreenFactory};
+
+#[cfg(test)]
+mod associated_type_tests {
+    use crate as api;
+
+    fn init() {}
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../associated_types_client.rs"
+    ));
+}
+
 mod native_attachment;
 pub use native_attachment::{AttachContext, Describable, Requirements};
 #[cfg_attr(feature = "ffi", ffier::reexport)]
 pub use native_attachment::{AttachDevice, AttachItem, attach_device};
+
+mod returns_self;
+#[cfg_attr(feature = "ffi", ffier::reexport)]
+pub use returns_self::Counter;
 
 mod variance;
 #[cfg_attr(feature = "ffi", ffier::reexport)]
@@ -40,7 +68,7 @@ pub use variance::{CovariantText, MixedVariance};
 mod never;
 pub use never::Never;
 #[cfg_attr(feature = "ffi", ffier::reexport)]
-pub use never::{NeverCallback, NeverRun, never_exit, run_never_callback};
+pub use never::{NeverCallback, NeverRun, captured_never_run, never_exit, run_never_callback};
 
 // ---------------------------------------------------------------------------
 // Error type — uses thiserror for Display/Error, ffier for FFI codes
@@ -65,8 +93,9 @@ pub enum TestError {
     NumericError(i32),
     /// An unrecoverable error carrying an arbitrary `anyhow` error chain.
     /// The inner value is Rust-only and not marshalled across FFI (`opaque`).
+    /// Generated clients also map codes they do not know to it.
     #[error(transparent)]
-    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque))]
+    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque, unknown))]
     Fatal(anyhow::Error),
     #[error("mixed error: {0}, {1}, {2}")]
     #[cfg_attr(feature = "ffi", ffier(code = 6))]
@@ -109,17 +138,24 @@ pub trait ErrorForwarder {
     fn forward_unit(&self) -> Result<(), TestError>;
 }
 
-/// A callback lending a borrowed handle through a `Result`.
+/// A callback taking a string slice on methods whose returns use out-params.
 #[cfg_attr(feature = "ffi", ffier::export)]
-pub trait GadgetLender {
+pub trait TagChecker {
     #[cfg_attr(feature = "ffi", ffier(index = 0))]
-    fn lend(&self) -> Result<&Gadget, TestError>;
+    fn checked_count(&self, tags: &[&str]) -> Result<i32, TestError>;
+    #[cfg_attr(feature = "ffi", ffier(index = 1))]
+    fn tagged_sample(&self, tags: &[&str]) -> Option<InputEvent>;
 }
 
-/// Read the value of the gadget a lender lends, or forward its error.
+/// Pass tag slices to both checker methods. Returns
+/// `count * 100 + sample sequence`, or the checker's error.
 #[cfg_attr(feature = "ffi", ffier::export)]
-pub fn lent_gadget_value(lender: &impl GadgetLender) -> Result<i32, TestError> {
-    lender.lend().map(|gadget| gadget.value)
+pub fn check_tags(checker: &impl TagChecker) -> Result<i32, TestError> {
+    let count = checker.checked_count(&["a", "b", "c"])?;
+    let sequence = checker
+        .tagged_sample(&["x", "y"])
+        .map_or(0, |sample| sample.sequence as i32);
+    Ok(count * 100 + sequence)
 }
 
 /// Reconstruct a callback error as its native type, then return it to the client.
@@ -165,7 +201,6 @@ pub struct Widget {
     name: String,
     active: bool,
     tags: String,
-    gadget: Gadget,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(send, sync))]
@@ -177,8 +212,13 @@ impl Widget {
             name: String::from("widget"),
             active: true,
             tags: String::new(),
-            gadget: Gadget { value: 42 },
         }
+    }
+
+    /// Rust-only: `Vec<String>` has no C form, so the method is skipped.
+    #[cfg_attr(feature = "ffi", ffier(skip))]
+    pub fn tag_list(&self) -> Vec<String> {
+        self.tags.split(',').map(str::to_owned).collect()
     }
 
     /// Create a widget with a given name.
@@ -188,7 +228,6 @@ impl Widget {
             name: name.to_owned(),
             active: true,
             tags: String::new(),
-            gadget: Gadget { value: 42 },
         }
     }
 
@@ -229,7 +268,8 @@ impl Widget {
         self.count = n;
     }
 
-    /// Set count and return `&mut Self` for method chaining.
+    /// Set count and return a mutable reference in native Rust.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn with_count(&mut self, n: i32) -> &mut Self {
         self.count = n;
         self
@@ -392,9 +432,10 @@ impl Widget {
         Gadget { value: self.count }
     }
 
-    /// Return a borrowed reference to the widget's internal gadget.
-    pub fn gadget(&self) -> &Gadget {
-        &self.gadget
+    /// Never compiled: a disabled borrowed return must not reject the library.
+    #[cfg(any())]
+    pub fn disabled_gadget(&self) -> &Gadget {
+        unreachable!()
     }
 
     /// Try to create a gadget; fails if ok is false.
@@ -419,11 +460,6 @@ impl Widget {
     /// Set the name, or reset to default if `None`.
     pub fn set_name(&mut self, name: Option<&str>) {
         self.name = name.unwrap_or("widget").to_owned();
-    }
-
-    /// Get an owned copy of the name.
-    pub fn owned_name(&self) -> Box<str> {
-        self.name.clone().into_boxed_str()
     }
 
     /// Add a permission flag to the widget's permissions and return the result.
@@ -501,6 +537,16 @@ impl Widget {
                 .map(Some)
                 .map_err(|_| TestError::InvalidInput())
         }
+    }
+
+    /// Import up to four planes, dmabuf-style; plane 0 is required. The callee
+    /// owns every fd passed, so each is closed when this returns, on error too.
+    #[cfg(unix)]
+    pub fn count_planes(&self, fds: [Option<OwnedFd>; 4]) -> Result<u32, TestError> {
+        if fds[0].is_none() {
+            return Err(TestError::InvalidInput());
+        }
+        Ok(fds.iter().flatten().count() as u32)
     }
 
     /// Apply a foreign config to this widget (tests foreign param on a method).
@@ -587,6 +633,44 @@ macro_rules! export_gadget_ref_reader {
 export_gadget_reader!(gadget: Gadget);
 export_gadget_ref_reader!(Gadget);
 
+macro_rules! export_array_sums {
+    ($elem:ty, $array:ty) => {
+        /// Sum an array whose element type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        pub fn sum_captured_elements(values: [$elem; 2]) -> u32 {
+            values.iter().sum()
+        }
+
+        /// Sum an array whose whole type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        pub fn sum_captured_array(values: $array) -> u32 {
+            values.iter().sum()
+        }
+    };
+}
+
+export_array_sums!(u32, [u32; 2]);
+
+macro_rules! export_captured_array_value {
+    ($array:ty) => {
+        /// A value struct whose array field type is a macro capture.
+        #[cfg_attr(feature = "ffi", ffier::export)]
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct CapturedArray {
+            pub values: $array,
+        }
+    };
+}
+
+export_captured_array_value!([u32; 2]);
+
+/// Sum a value struct whose array field type is a macro capture.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn captured_array_sum(captured: CapturedArray) -> u32 {
+    captured.values.iter().sum()
+}
+
 // ---------------------------------------------------------------------------
 // Config — builder pattern (by-value self -> Self)
 // ---------------------------------------------------------------------------
@@ -613,12 +697,14 @@ impl Config {
     }
 
     /// Set the size (builder pattern).
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn set_size(mut self, size: i32) -> Self {
         self.size = size;
         self
     }
 
     /// Validate and return self, or error if name is empty.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn validated(self) -> Result<Self, TestError> {
         if self.name.is_empty() {
             Err(TestError::InvalidInput())
@@ -1231,6 +1317,7 @@ impl Mixer {
         Mixer { total: 0 }
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add(mut self, fruit: impl Fruit) -> Self {
         self.total += fruit.value();
         self
@@ -1241,6 +1328,16 @@ impl Mixer {
     #[cfg(feature = "fruit-label")]
     pub fn fruit_label_len(&self, fruit: impl Fruit) -> i32 {
         fruit.label().len() as i32
+    }
+
+    /// Add a fruit's value through concrete dispatch.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn add_fruit(
+        &mut self,
+        #[cfg_attr(feature = "ffi", ffier(dispatch = concrete))] fruit: impl Fruit,
+    ) -> &mut Self {
+        self.total += fruit.value();
+        self
     }
 
     /// Both concrete (9^2=81 > 64, override with annotation).
@@ -1509,6 +1606,40 @@ pub struct InputEvent {
     pub payload: EventPayload,
 }
 
+/// Fixed-size array fields. The Rust layout is the C layout, so each field is
+/// the same bytes on both sides: the header spells them `int32_t values[2]`.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrayBundle {
+    pub values: [i32; 2],
+    pub tag: u8,
+    pub name: [u8; 3],
+}
+
+/// A lifetime-bearing value struct with an array of file descriptors.
+///
+/// `BorrowedFd<'a>` is `#[repr(transparent)]` over `RawFd`, so the array is a
+/// plain `int[4]` in C. The lifetime is the caller's borrow contract, not a
+/// wire representation.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct BorrowedFdBundle<'a> {
+    pub fds: [std::os::fd::BorrowedFd<'a>; 4],
+    pub count: u32,
+}
+
+/// An array of a nested value struct, to prove the element need not be scalar.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PayloadPair {
+    pub payloads: [EventPayload; 2],
+    pub count: u32,
+}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1576,6 +1707,259 @@ pub fn event_payload_code(event: &InputEvent) -> u16 {
 /// Mutate a value struct through a mutable pointer.
 pub fn event_bump_payload_code(event: &mut InputEvent) {
     event.payload.code += 1;
+}
+
+/// Read the fd count and the first fd of a lifetime-bearing value struct.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_first<'a, 'b>(bundle: &'a BorrowedFdBundle<'b>) -> i32 {
+    if bundle.count == 0 {
+        return -1;
+    }
+    use std::os::fd::AsRawFd;
+    bundle.fds[0].as_raw_fd()
+}
+
+/// Build a lifetime-bearing value struct borrowing stdin and stdout.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_make() -> BorrowedFdBundle<'static> {
+    use std::os::fd::BorrowedFd;
+    // SAFETY: the standard streams stay open for the life of the test process.
+    let (stdin, stdout) = unsafe { (BorrowedFd::borrow_raw(0), BorrowedFd::borrow_raw(1)) };
+    BorrowedFdBundle {
+        fds: [stdin, stdout, stdin, stdout],
+        count: 2,
+    }
+}
+
+/// Take a lifetime-bearing value struct by value. The extern names it `'static`,
+/// so the client erases the lifetime at the call.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_count(bundle: BorrowedFdBundle<'_>) -> u32 {
+    bundle.count
+}
+
+/// Take a slice of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_total(bundles: &[BorrowedFdBundle<'_>]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Edit a lifetime-bearing value struct through a mutable borrow.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_bump<'a, 'b>(bundle: &'a mut BorrowedFdBundle<'b>) {
+    bundle.count += 1;
+}
+
+/// Sum the counts of a borrowed array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_total(bundles: &[BorrowedFdBundle<'_>; 2]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Take an owned array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_take(bundles: [BorrowedFdBundle<'_>; 2]) -> u32 {
+    bundles.iter().map(|bundle| bundle.count).sum()
+}
+
+/// Bump every count in a mutable array of lifetime-bearing value structs.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn borrowed_fd_bundle_array_bump(bundles: &mut [BorrowedFdBundle<'_>; 2]) {
+    for bundle in bundles {
+        bundle.count += 1;
+    }
+}
+
+/// Callback taking a lifetime-bearing value struct by value, by reference, in a
+/// slice and in an array, and mutably by reference and in an array.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait BundleSink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn by_value<'a>(&self, bundle: BorrowedFdBundle<'a>) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 1))]
+    fn by_ref<'a>(&self, bundle: &BorrowedFdBundle<'a>) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 2))]
+    fn in_slice<'a>(&self, bundles: &[BorrowedFdBundle<'a>]) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 3))]
+    fn in_array<'a>(&self, bundles: &[BorrowedFdBundle<'a>; 2]) -> u32;
+    #[cfg_attr(feature = "ffi", ffier(index = 4))]
+    fn bump<'a>(&self, bundle: &mut BorrowedFdBundle<'a>);
+    #[cfg_attr(feature = "ffi", ffier(index = 5))]
+    fn bump_array<'a>(&self, bundles: &mut [BorrowedFdBundle<'a>; 2]);
+}
+
+/// Drive every `BundleSink` slot with a bundle borrowing a local stdin handle,
+/// so its lifetime is not `'static`. Returns 1046633 when each reading slot
+/// returns the total `count` of the bundles it got and each `bump` slot adds
+/// one to every count.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn drive_bundle_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] sink: impl BundleSink,
+) -> u32 {
+    use std::os::fd::AsFd;
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    let mut bundle = BorrowedFdBundle {
+        fds: [fd; 4],
+        count: 3,
+    };
+    let read = sink.by_value(bundle)
+        + 10 * sink.by_ref(&bundle)
+        + 100 * sink.in_slice(&[bundle, bundle])
+        + 1000 * sink.in_array(&[bundle, bundle]);
+    sink.bump(&mut bundle);
+    let mut pair = [bundle, bundle];
+    sink.bump_array(&mut pair);
+    read + 10000 * bundle.count + 100000 * (pair[0].count + pair[1].count)
+}
+
+/// Callback taking every borrowed array shape, including borrowed fds whose
+/// lifetime is the caller's.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait ArraySink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn sum_shared(&self, values: &[i32; 2]) -> i32;
+    #[cfg_attr(feature = "ffi", ffier(index = 1))]
+    fn double_mut(&mut self, values: &mut [i32; 2]);
+    #[cfg_attr(feature = "ffi", ffier(index = 2))]
+    fn first_fd<'a>(&self, fds: &[BorrowedFd<'a>; 2]) -> i32;
+    #[cfg_attr(feature = "ffi", ffier(index = 3))]
+    fn count_fds<'a>(&self, fds: &[BorrowedFd<'a>]) -> u32;
+}
+
+/// Drive every `ArraySink` slot with arguments the library owns or borrows for
+/// the call. Returns `3 + 14 + stdin + 2` for a correct implementation.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn drive_array_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl ArraySink,
+) -> i32 {
+    use std::os::fd::AsFd;
+    let shared = sink.sum_shared(&[1, 2]);
+    let mut values = [3, 4];
+    sink.double_mut(&mut values);
+    let stdin = std::io::stdin();
+    let fd = stdin.as_fd();
+    shared + values[0] + values[1] + sink.first_fd(&[fd, fd]) + sink.count_fds(&[fd, fd]) as i32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+/// Read the first fd of a borrowed fixed-size array of borrow types.
+pub fn fd_first<'a, 'b>(fds: &'a [std::os::fd::BorrowedFd<'b>; 10]) -> i32 {
+    use std::os::fd::AsRawFd;
+    fds[0].as_raw_fd()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Count the enabled levels in a slice of an exported enum. The elements cross
+/// as their `u32` representation.
+pub fn count_enabled_levels(levels: &[LogLevel]) -> u32 {
+    levels
+        .iter()
+        .filter(|level| **level != LogLevel::Off)
+        .count() as u32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Union a slice of exported bitflags.
+pub fn union_permissions(flags: &[Permissions]) -> Permissions {
+    flags
+        .iter()
+        .fold(Permissions::empty(), |all, flag| all | *flag)
+}
+
+/// Callback receiving a slice of values.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub trait LevelSink {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn take_levels(&mut self, levels: &[LogLevel]) -> u32;
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Hand a slice of values to a callback.
+pub fn feed_levels(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl LevelSink,
+    levels: &[LogLevel],
+) -> u32 {
+    sink.take_levels(levels)
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a slice of value structs. The elements cross by value, pointer + length.
+pub fn slider_event_sequence_sum(events: &[InputEvent]) -> u32 {
+    events.iter().map(|event| event.sequence).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a slice of a value struct with a nested struct field.
+pub fn slider_payload_code_sum(payloads: &[EventPayload]) -> u16 {
+    payloads.iter().map(|payload| payload.code).sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum a borrowed fixed-size array. C sees `const int32_t values[2]`.
+pub fn array_sum_fixed(values: &[i32; 2]) -> i32 {
+    values.iter().sum()
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Double each element of a borrowed fixed-size array in place.
+pub fn array_double_fixed(values: &mut [i32; 2]) {
+    for value in values.iter_mut() {
+        *value *= 2;
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Sum the array fields of a value struct passed inline.
+pub fn array_bundle_sum(bundle: ArrayBundle) -> i32 {
+    bundle.values.iter().sum::<i32>() + i32::from(bundle.tag)
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Round-trip a value struct with array fields.
+pub fn array_bundle_make(first: i32, second: i32) -> ArrayBundle {
+    ArrayBundle {
+        values: [first, second],
+        tag: 7,
+        name: [1, 2, 3],
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Read a value struct with an array of nested value structs.
+pub fn payload_pair_sum(pair: &PayloadPair) -> i32 {
+    pair.payloads.iter().map(|p| i32::from(p.code)).sum::<i32>() + pair.count as i32
+}
+
+#[cfg_attr(feature = "ffi", ffier::export)]
+/// Return a value struct handled entirely by value that itself has array fields.
+pub fn payload_pair_make(code0: u16, code1: u16) -> PayloadPair {
+    PayloadPair {
+        payloads: [
+            EventPayload {
+                code: code0,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: code1,
+                weight: 2.0,
+            },
+        ],
+        count: 2,
+    }
 }
 
 #[cfg_attr(feature = "ffi", ffier::export)]
@@ -1760,6 +2144,99 @@ pub fn clone_fd(fd: BorrowedFd<'_>) -> Result<OwnedFd, TestError> {
         .map_err(|_| TestError::InvalidInput())
 }
 
+/// Return an owned string; the caller frees it through this library.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_owned(text: &str) -> Box<str> {
+    text.into()
+}
+
+/// Take back an owned string this library returned, and return a new one.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_append(text: Box<str>, suffix: &str) -> Box<str> {
+    format!("{text}{suffix}").into()
+}
+
+/// Join owned strings this library returned, taking both back.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn str_join(parts: [Box<str>; 2]) -> Box<str> {
+    format!("{}{}", parts[0], parts[1]).into()
+}
+
+/// Return an owned path; the caller frees it through this library.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn path_owned(text: &str) -> Box<std::path::Path> {
+    std::path::Path::new(text).into()
+}
+
+/// Take back an owned path this library returned.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[allow(clippy::boxed_local)] // Taking the owned value back is the point.
+pub fn path_owned_len(path: Box<std::path::Path>) -> usize {
+    path.as_os_str().len()
+}
+
+/// Sum a fixed-size array of scalars passed by value.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn sum_triple(values: [u32; 3]) -> u32 {
+    values.iter().sum()
+}
+
+/// Callback that takes ownership of the fds it is handed.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub trait FdSink {
+    /// Fails when handed no fds at all.
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    fn accept(&mut self, fds: [Option<OwnedFd>; 2]) -> Result<u32, TestError>;
+}
+
+/// Count the fds received into the widget's counter; they close on return.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+impl FdSink for Widget {
+    fn accept(&mut self, fds: [Option<OwnedFd>; 2]) -> Result<u32, TestError> {
+        let received = fds.iter().flatten().count() as u32;
+        if received == 0 {
+            return Err(TestError::InvalidInput());
+        }
+        self.count += received as i32;
+        Ok(received)
+    }
+}
+
+/// Keeps the fds it is handed until it is destroyed, so a test can tell that
+/// the receiver closes them and the sender does not.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct FdKeeper {
+    fds: Vec<OwnedFd>,
+}
+
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+impl FdKeeper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keep every fd passed; returns how many arrived.
+    pub fn adopt(&mut self, fds: [Option<OwnedFd>; 4]) -> u32 {
+        let before = self.fds.len();
+        self.fds.extend(fds.into_iter().flatten());
+        (self.fds.len() - before) as u32
+    }
+}
+
+/// Hand `fds` to a callback, which takes ownership of them.
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
+#[cfg_attr(not(feature = "ffi"), cfg(unix))]
+pub fn feed_fd_sink(
+    #[cfg_attr(feature = "ffi", ffier(dispatch = vtable))] mut sink: impl FdSink,
+    fds: [Option<OwnedFd>; 2],
+) -> Result<u32, TestError> {
+    sink.accept(fds)
+}
+
 pub mod optional_api {
     // The cfg predicate is passed via ffier::export(cfg = "...") so the proc
     // macro emits metadata unconditionally while gating the generated code.
@@ -1914,6 +2391,18 @@ pub fn double_foreign_item_score(
     item.set_score(current * 2);
 }
 
+/// Replace the caller's wrapper, which drops the caller's handle. C passes the
+/// handle itself, so the replacement cannot reach the caller: the bridge
+/// aborts after the call.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub fn replace_foreign_item(
+    #[cfg_attr(feature = "ffi", ffier(foreign = ::ffier_test_foreign_lib_via_cdylib, c_name = "FlForeignItem"))]
+    item: &mut ForeignItem,
+    score: i32,
+) {
+    *item = ForeignItem::new("replacement", score);
+}
+
 /// Consume a foreign item and return its score (tests by-value foreign param).
 #[cfg_attr(feature = "ffi", ffier::export)]
 pub fn consume_foreign_item(
@@ -1921,6 +2410,14 @@ pub fn consume_foreign_item(
     item: ffier_test_foreign_lib_via_cdylib::ForeignItem,
 ) -> i32 {
     item.score()
+}
+
+/// A callback producing another library's handle.
+#[cfg_attr(feature = "ffi", ffier::export)]
+pub trait ForeignConfigSource {
+    #[cfg_attr(feature = "ffi", ffier(index = 0))]
+    #[cfg_attr(feature = "ffi", ffier(foreign_return = ::ffier_test_foreign_lib_via_cdylib, c_name = "FlForeignConfig"))]
+    fn config(&self) -> Result<ffier_test_foreign_lib_via_cdylib::ForeignConfig, TestError>;
 }
 
 /// Create a foreign config, returning Result with foreign ok type.
@@ -2002,6 +2499,18 @@ mod fieldless_error_client_tests {
 }
 
 #[cfg(test)]
+mod array_param_tests {
+    use super as api;
+
+    fn init() {}
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../array_params_client.rs"
+    ));
+}
+
+#[cfg(test)]
 mod receiver_default_tests {
     use super as api;
 
@@ -2023,10 +2532,11 @@ ffier::library_definition!("ft", library_tag = 1,
     NeverRun = 52,
     trait NeverCallback = 53,
     fn never_exit,
+    fn captured_never_run,
     fn run_never_callback,
     trait ErrorForwarder = 30,
-    trait GadgetLender = 120,
-    fn lent_gadget_value,
+    trait TagChecker = 121,
+    fn check_tags,
     fn test_error_drop_count,
     fn roundtrip_callback_error,
     Widget = 2, Gadget = 3, Config = 4,
@@ -2106,6 +2616,10 @@ ffier::library_definition!("ft", library_tag = 1,
     bitflags Permissions,
     value EventPayload,
     value InputEvent,
+    value ArrayBundle,
+    value PayloadPair,
+    #[cfg(unix)]
+    value BorrowedFdBundle,
     trait SampleSource = 33,
     trait OptionalSource = 35,
     OptionalSource for FixedSource,
@@ -2124,11 +2638,67 @@ ffier::library_definition!("ft", library_tag = 1,
     fn categorizable_value,
     #[cfg(unix)]
     fn clone_fd,
+    fn str_owned,
+    fn str_append,
+    fn str_join,
+    fn path_owned,
+    fn path_owned_len,
+    fn sum_triple,
+    fn sum_captured_elements,
+    fn sum_captured_array,
+    value CapturedArray,
+    fn captured_array_sum,
+    #[cfg(unix)]
+    trait FdSink = 54,
+    #[cfg(unix)]
+    FdSink for Widget,
+    #[cfg(unix)]
+    fn feed_fd_sink,
+    #[cfg(unix)]
+    FdKeeper = 58,
     fn event_sequence,
     fn event_payload_code,
     fn event_bump_payload_code,
     fn event_make,
     fn event_checked,
+    #[cfg(unix)]
+    fn fd_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_count,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_total,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_bump,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_total,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_take,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_array_bump,
+    #[cfg(unix)]
+    trait ArraySink = 59,
+    #[cfg(unix)]
+    trait BundleSink = 60,
+    #[cfg(unix)]
+    fn drive_bundle_sink,
+    #[cfg(unix)]
+    fn drive_array_sink,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_first,
+    #[cfg(unix)]
+    fn borrowed_fd_bundle_make,
+    fn count_enabled_levels,
+    fn union_permissions,
+    trait LevelSink = 57,
+    fn feed_levels,
+    fn slider_event_sequence_sum,
+    fn slider_payload_code_sum,
+    fn array_sum_fixed,
+    fn array_double_fixed,
+    fn array_bundle_sum,
+    fn array_bundle_make,
+    fn payload_pair_sum,
+    fn payload_pair_make,
     fn source_next_sequence,
     fn borrowed_source_next_sequence,
     fn sample_at,
@@ -2141,9 +2711,23 @@ ffier::library_definition!("ft", library_tag = 1,
     fn apply_foreign_config,
     fn read_foreign_item_score,
     fn double_foreign_item_score,
+    fn replace_foreign_item,
     fn consume_foreign_item,
     fn create_foreign_item,
     fn create_foreign_config_checked,
+    trait ForeignConfigSource = 55,
+    Counter = 56,
+    trait Screen = 61,
+    trait ScreenFactory = 62,
+    Panel = 63,
+    Board = 64,
+    Compositor = 65,
+    Mirror = 66,
+    trait Layered = 67,
+    Screen for Panel,
+    Screen for Mirror,
+    ScreenFactory for Board,
+    ScreenFactory for Mirror,
 );
 
 #[cfg(feature = "ffi")]
@@ -2865,29 +3449,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn method_returning_borrowed_handle() {
-        unsafe {
-            let w = ft_widget_new();
-            // The widget has an internal gadget with value 42.
-            let g = ft_widget_gadget(w);
-            assert!(!g.is_null());
-
-            // The returned handle has a valid type tag — we can call methods on it.
-            assert_eq!(ft_gadget_get(g), 42);
-
-            // Destroying a borrowed handle is safe (deallocates the shell,
-            // does NOT drop the inner Gadget which still lives in Widget).
-            ft_gadget_destroy(g);
-
-            // The widget is still fully alive after destroying the borrowed handle.
-            ft_widget_set_count(w, 7);
-            assert_eq!(ft_widget_get_count(w), 7);
-
-            ft_widget_destroy(w);
-        }
-    }
-
     // ================================================================
     // Builder pattern (by-value self -> Self)
     // ================================================================
@@ -2895,11 +3456,8 @@ mod tests {
     #[test]
     fn builder_method_returning_self() {
         unsafe {
-            let mut c = ft_config_new();
-            ft_config_set_name(
-                &mut c as *mut *mut core::ffi::c_void as *mut core::ffi::c_void,
-                ffier::FfierBytes::from_str("myconfig"),
-            );
+            let mut c =
+                ft_config_set_name(ft_config_new(), ffier::FfierBytes::from_str("myconfig"));
             ft_config_set_size(
                 &mut c as *mut *mut core::ffi::c_void as *mut core::ffi::c_void,
                 42,
@@ -2913,11 +3471,7 @@ mod tests {
     #[test]
     fn builder_method_returning_result_self_ok() {
         unsafe {
-            let mut c = ft_config_new();
-            ft_config_set_name(
-                &mut c as *mut *mut core::ffi::c_void as *mut core::ffi::c_void,
-                ffier::FfierBytes::from_str("valid"),
-            );
+            let mut c = ft_config_set_name(ft_config_new(), ffier::FfierBytes::from_str("valid"));
             let mut err: *mut core::ffi::c_void = ptr::null_mut();
             let r = ft_config_validated(
                 &mut c as *mut *mut core::ffi::c_void as *mut core::ffi::c_void,
@@ -2941,7 +3495,7 @@ mod tests {
             );
             assert_ne!(r, 0);
             assert_eq!(ffier::ffier_result_code(r), 3); // InvalidInput
-            // After error with by-value self, handle is consumed
+            assert!(c.is_null());
             assert!(!err.is_null());
             ft_error_destroy(err);
         }
@@ -3372,49 +3926,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn vtable_result_borrowed_handle_return() {
-        // `Result<&Gadget, E>` from a vtable callback uses the handle-or-null
-        // convention the schema and C header describe: the callback returns
-        // a borrowed gadget handle, NULL on error.
-        use core::ffi::c_void;
-        unsafe extern "C" fn lend(data: *mut c_void, _err_out: *mut *mut c_void) -> *mut c_void {
-            data
-        }
-        static VTABLE: GadgetLenderVtable = GadgetLenderVtable {
-            _num_slots: 1,
-            _reserved1: 0,
-            _reserved2: 0,
-            drop: None,
-            lend: Some(lend),
-        };
-        unsafe {
-            let w = ft_widget_new();
-            ft_widget_set_count(w, 37);
-            let gadget = ft_widget_create_gadget(w);
-            let mut lender = ffier::FfierHandle {
-                type_tag: VtableGadgetLender::TYPE_TAG,
-                metadata: 0,
-                value: ffier::VtableHandle {
-                    vtable_ptr: &VTABLE as *const _ as *const c_void,
-                    user_data: gadget as *const c_void,
-                },
-            };
-            let mut value: i32 = -1;
-            let mut err: *mut c_void = ptr::null_mut();
-            let r = ft_lent_gadget_value(
-                &mut lender as *mut _ as *mut c_void,
-                &mut value,
-                &mut err as *mut *mut c_void,
-            );
-            assert_eq!(r, 0);
-            assert!(err.is_null());
-            assert_eq!(value, 37);
-            ft_gadget_destroy(gadget);
-            ft_widget_destroy(w);
-        }
-    }
-
     // ================================================================
     // Mixer with vtable fruit
     // ================================================================
@@ -3502,6 +4013,17 @@ mod tests {
             let orange = ft_orange_new(20);
             assert_eq!(ft_mixer_blend_concrete(m, apple, orange,), 30);
             assert_eq!(ft_mixer_total(m), 30);
+            ft_mixer_destroy(m);
+        }
+    }
+
+    #[test]
+    fn mixer_add_fruit_returns_self_through_concrete_dispatch() {
+        unsafe {
+            let m = ft_mixer_new();
+            ft_mixer_add_fruit(m, ft_apple_new(10));
+            ft_mixer_add_fruit(m, ft_orange_new(5));
+            assert_eq!(ft_mixer_total(m), 15);
             ft_mixer_destroy(m);
         }
     }
@@ -4007,37 +4529,49 @@ mod tests {
         }
     }
 
+    /// A borrowed shell lending `gadget`. No generated code returns these
+    /// any more; the runtime still supports them.
+    fn borrowed_gadget_shell(gadget: &Gadget) -> *mut core::ffi::c_void {
+        unsafe {
+            ffier::ffier_handle_new_borrowed::<Gadget>(
+                <Gadget as ffier::FfiHandle<crate::__FfierLocalToken>>::TYPE_TAG,
+                gadget,
+            )
+        }
+    }
+
     #[test]
     fn borrowed_shell_is_destroyable_but_does_not_drop_its_value() {
         // A borrowed shell sets FFIER_ALLOCATED|INDIRECT and clears
         // DROP_VALUE: the handle may be freed, the pointee must not be
-        // dropped.
+        // dropped. (`Gadget` has no destructor; ffier-bridge's own test checks
+        // the pointee is not dropped with one that counts.)
+        let gadget = Gadget { value: 42 };
         unsafe {
-            let w = ft_widget_new();
-            let shell = ft_widget_gadget(w);
+            let shell = borrowed_gadget_shell(&gadget);
             let meta = ffier::handle_metadata(shell);
             assert_ne!(meta & ffier::METADATA_FFIER_ALLOCATED, 0);
             assert_ne!(meta & ffier::METADATA_INDIRECT, 0);
             assert_eq!(meta & ffier::METADATA_DROP_VALUE, 0);
 
-            // Freeing the shell is legitimate and must not touch the widget:
+            // Freeing the shell is legitimate and must not touch the gadget:
             // reading through a fresh shell still sees the original value.
-            let expected = ft_gadget_get(shell);
+            assert_eq!(ft_gadget_get(shell), 42);
             ffier::ffier_handle_drop::<Gadget>(shell);
-            let again = ft_widget_gadget(w);
-            assert_eq!(ft_gadget_get(again), expected);
+            let again = borrowed_gadget_shell(&gadget);
+            assert_eq!(ft_gadget_get(again), 42);
             ffier::ffier_handle_drop::<Gadget>(again);
-            ft_widget_destroy(w);
         }
+        assert_eq!(gadget.value, 42);
     }
 
     #[test]
     fn indirect_handle_with_drop_value_is_rejected() {
         // Owning a pointee behind a pointer is not implemented: dropping such a
         // handle would free it and leak the pointee, so it must assert instead.
+        let gadget = Gadget { value: 42 };
         unsafe {
-            let w = ft_widget_new();
-            let shell = ft_widget_gadget(w);
+            let shell = borrowed_gadget_shell(&gadget);
             let meta = ffier::handle_metadata(shell) | ffier::METADATA_DROP_VALUE;
             // Rebuild the header with the impossible pair, keeping the payload.
             let borrowed = &*(shell as *const ffier::FfierBorrowedHandle);
@@ -4053,7 +4587,6 @@ mod tests {
 
             // The real shell still has to be released.
             ffier::ffier_handle_drop::<Gadget>(shell);
-            ft_widget_destroy(w);
         }
     }
 

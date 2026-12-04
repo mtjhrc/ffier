@@ -10,6 +10,7 @@
 mod abi;
 mod calls;
 mod cfg;
+mod conv;
 mod error;
 mod ffi;
 mod ffi_traits;
@@ -30,5 +31,5 @@ pub use generate::generate;
 pub fn generate_from_file(json_path: &str) -> Result<String, Box<dyn std::error::Error>> {
     let json = std::fs::read_to_string(json_path)?;
     let lib = Library::from_json(&json)?;
-    Ok(generate(&lib))
+    Ok(generate(&lib)?)
 }

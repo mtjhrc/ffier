@@ -178,17 +178,6 @@ pub struct MetaExportable {
     pub cfg_predicate: Option<TokenStream>,
 }
 
-impl MetaExportable {
-    /// Whether some by-value `self` method returns a `Self` that replaces the
-    /// receiver. Every by-value `self` method of such a type then takes a
-    /// pointer to the caller's handle so the new handle can be written back.
-    pub fn replaces_self_by_value(&self) -> bool {
-        self.methods
-            .iter()
-            .any(|m| m.replaces_self() && m.receiver == MetaReceiver::Value)
-    }
-}
-
 impl HasPrefix for MetaExportable {
     fn prefix(&self) -> &str {
         &self.prefix
@@ -209,11 +198,12 @@ pub enum DispatchMode {
     Vtable,
 }
 
-/// A bridge/rust type pair used in params and return types.
+/// A bridge/rust type pair used in params and return types, parsed once when
+/// the metadata is read.
 #[derive(Clone)]
 pub struct MetaTypePair {
-    pub bridge_type: TokenStream,
-    pub rust_type: TokenStream,
+    pub bridge_type: syn::Type,
+    pub rust_type: syn::Type,
     /// When set, the type comes from a foreign ffier library.
     /// The tokens are the absolute crate path (e.g. `::other_lib`) whose
     /// `__FfierLocalToken` the type's conversion impls use, instead of the
@@ -221,6 +211,36 @@ pub struct MetaTypePair {
     pub foreign_crate: Option<TokenStream>,
     /// C typedef name for the foreign handle type (e.g. `"FlForeignConfig"`).
     pub foreign_c_name: Option<String>,
+    /// Set when the type is `Self::X`, an associated type of the trait whose
+    /// method returns it.
+    pub associated: Option<MetaAssociatedReturn>,
+}
+
+/// A trait method's return of `Self::{name}`, which implements the exported
+/// trait `bound`.
+#[derive(Clone)]
+pub struct MetaAssociatedReturn {
+    pub name: Ident,
+    pub bound: Ident,
+}
+
+/// An associated type declared by an exported trait.
+pub struct MetaAssociatedType {
+    pub name: Ident,
+    /// The exported trait every implementation's type implements.
+    pub bound: Ident,
+    /// Declared with a `'static` bound.
+    pub requires_static: bool,
+    /// `#[cfg(...)]` predicate of the type. `None` = unconditional.
+    pub cfg_predicate: Option<TokenStream>,
+}
+
+/// `type {name} = {ty};` in an exported trait impl.
+pub struct MetaAssociatedTypeBinding {
+    pub name: Ident,
+    pub ty: syn::Type,
+    /// `#[cfg(...)]` predicate of the binding. `None` = unconditional.
+    pub cfg_predicate: Option<TokenStream>,
 }
 
 pub struct MetaMethod {
@@ -235,7 +255,8 @@ pub struct MetaMethod {
     pub method_lifetimes: Vec<Ident>,
     pub params: Vec<MetaParam>,
     pub ret: MetaReturn,
-    pub rust_ret: TokenStream,
+    /// The return type as written (`()` for none).
+    pub rust_ret: syn::Type,
     pub context: MetaMethodContext,
     /// `#[cfg(...)]` predicate tokens (e.g. `feature = "x"`). `None` = unconditional.
     pub cfg: Option<TokenStream>,
@@ -246,9 +267,8 @@ pub enum MetaMethodContext {
     /// Method from an exported struct impl or trait impl block.
     Exportable {
         ffi_name: String,
-        /// The method returns `Self` (`-> Self` / `-> Result<Self, E>`) on a
-        /// receiver, and the new value replaces that receiver.
-        replaces_self: bool,
+        /// Method annotated with `#[ffier(returns_self)]`.
+        returns_self: bool,
     },
     /// Method from an exported trait definition.
     Trait {
@@ -276,12 +296,12 @@ impl MetaMethod {
         }
     }
 
-    /// See [`MetaMethodContext::Exportable::replaces_self`].
-    pub fn replaces_self(&self) -> bool {
+    /// See [`MetaMethodContext::Exportable::returns_self`].
+    pub fn returns_self(&self) -> bool {
         matches!(
             &self.context,
             MetaMethodContext::Exportable {
-                replaces_self: true,
+                returns_self: true,
                 ..
             }
         )
@@ -330,6 +350,17 @@ impl MetaMethod {
     pub fn cfg_attr(&self) -> Option<TokenStream> {
         cfg_predicate_attr(self.cfg.as_ref())
     }
+
+    /// The associated type this trait method returns, alone or as a `Result`'s
+    /// success type.
+    pub fn associated_return(&self) -> Option<&MetaAssociatedReturn> {
+        match &self.ret {
+            MetaReturn::Value(tp) | MetaReturn::Result { ok: Some(tp), .. } => {
+                tp.associated.as_ref()
+            }
+            _ => None,
+        }
+    }
 }
 
 pub struct MetaParam {
@@ -348,13 +379,50 @@ pub enum ImplTraitRefKind {
     Mut,
 }
 
+/// How a fixed-size array parameter is passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayAccess {
+    /// `[T; N]`: the elements are converted one by one and move to the callee.
+    Owned,
+    /// `&[T; N]`: the elements are reinterpreted in place and only read.
+    Shared,
+    /// `&mut [T; N]`: the elements are reinterpreted in place and may be written.
+    Mut,
+}
+
+impl ArrayAccess {
+    /// The metadata spelling (`owned`, `shared`, `mutable`).
+    pub fn meta_ident(self) -> Ident {
+        let name = match self {
+            ArrayAccess::Owned => "owned",
+            ArrayAccess::Shared => "shared",
+            ArrayAccess::Mut => "mutable",
+        };
+        Ident::new(name, proc_macro2::Span::call_site())
+    }
+}
+
 pub enum MetaParamKind {
     Regular(MetaTypePair),
     StrSlice,
-    /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
-    /// expands to two C params (pointer to element array + length).
-    /// The `MetaTypePair` contains the element type (T, not &[T]).
-    PrimitiveSlice(MetaTypePair),
+    /// `&[T]` where T crosses the ABI by value (a primitive, value struct,
+    /// enum, or bitflags) — expands to two C params (pointer to element array
+    /// plus length). The `MetaTypePair` contains the element type (T, not
+    /// &[T]).
+    ValueSlice(MetaTypePair),
+    /// `[T; N]`, `&[T; N]` or `&mut [T; N]` — a fixed-size array. One C
+    /// parameter: the element pointer the C declaration's `T a[N]` decays to.
+    /// `pair` carries the element type.
+    FixedArray {
+        pair: MetaTypePair,
+        access: ArrayAccess,
+        /// Element count. Carried explicitly because the ABI pointer does not
+        /// encode it: only the callee's type does.
+        len: usize,
+        /// The borrow's own lifetime, when the source named one. Recorded so the
+        /// generated client can keep it instead of eliding it to a fresh one.
+        ref_lifetime: Option<Ident>,
+    },
     /// `impl Trait` parameter — the generator resolves concrete dispatch
     /// types from the trait map built from `@trait_impl`/`@implementable` metadata entries.
     ImplTrait {
@@ -374,11 +442,15 @@ pub enum MetaReturn {
     Never,
     ResultNeverOk {
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
     Value(MetaTypePair),
     Result {
         ok: Option<MetaTypePair>,
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
 }
 
@@ -406,6 +478,8 @@ pub struct MetaErrorVariant {
     pub code: u32,
     pub message: String,
     pub data: MetaErrorVariantData,
+    /// Generated clients map codes they do not know to this variant.
+    pub unknown: bool,
 }
 
 pub enum MetaErrorVariantData {
@@ -414,7 +488,14 @@ pub enum MetaErrorVariantData {
 }
 
 pub enum MetaErrorField {
-    Typed(TokenStream),
+    /// A marshalled field: its type as written, and the definition-site alias
+    /// the bridge uses to check that the schema names the same type.
+    Typed {
+        rust_type: Box<syn::Type>,
+        /// Only emitted, never inspected: the derive writes it with `$crate`
+        /// paths, which parse only once the metadata macro expands.
+        bridge_type: TokenStream,
+    },
     Opaque,
 }
 
@@ -430,7 +511,10 @@ impl ToTokens for MetaErrorVariantData {
 impl ToTokens for MetaErrorField {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         tokens.extend(match self {
-            Self::Typed(ty) => quote! { typed(#ty) },
+            Self::Typed {
+                rust_type,
+                bridge_type,
+            } => quote! { typed(rust_type = (#rust_type), bridge_type = (#bridge_type),) },
             Self::Opaque => quote! { opaque },
         });
     }
@@ -440,8 +524,12 @@ impl ToTokens for MetaErrorField {
 // Enum metadata
 // ---------------------------------------------------------------------------
 
+/// An exported enum, or a `bitflags!` type exported as the same constants.
 pub struct MetaEnum {
+    /// A `bitflags!` type, whose constants keep their UPPER_SNAKE names.
+    pub bitflags: bool,
     pub name: Ident,
+    pub bridge_type: TokenStream,
     pub prefix: String,
     /// The `#[repr(...)]` integer type (e.g. "u32", "u64").
     pub repr: String,
@@ -462,36 +550,16 @@ pub struct MetaEnumVariant {
 }
 
 // ---------------------------------------------------------------------------
-// Bitflags metadata
-// ---------------------------------------------------------------------------
-
-/// Bitflags metadata — structurally identical to `MetaEnum` but carries
-/// a distinct `@bitflags_constants` tag so generators can emit `bitflags!`
-/// invocations (Rust) or annotated `#define` groups (C) instead of plain enums.
-pub struct MetaBitflags {
-    pub name: Ident,
-    pub prefix: String,
-    /// The underlying integer type (e.g. "u32", "u64").
-    pub repr: String,
-    pub variants: Vec<MetaEnumVariant>,
-    /// `#[cfg(...)]` predicate for the entire bitflags type. `None` = unconditional.
-    pub cfg_predicate: Option<TokenStream>,
-}
-
-impl HasPrefix for MetaBitflags {
-    fn prefix(&self) -> &str {
-        &self.prefix
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Value struct metadata
 // ---------------------------------------------------------------------------
 
 /// A fixed-layout `#[repr(C)]` struct exported by value.
 pub struct MetaValueStruct {
     pub name: Ident,
+    pub bridge_type: TokenStream,
     pub prefix: String,
+    /// Lifetime parameters, in declaration order.
+    pub lifetimes: Vec<Ident>,
     pub fields: Vec<MetaValueField>,
     /// `#[cfg(...)]` predicate for the entire struct. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -499,8 +567,9 @@ pub struct MetaValueStruct {
 
 pub struct MetaValueField {
     pub name: Ident,
-    /// Field type tokens, only read by the schema generator.
-    pub rust_type: TokenStream,
+    pub bridge_type: syn::Type,
+    /// The field's type as written, read by the schema generator.
+    pub rust_type: syn::Type,
 }
 
 impl HasPrefix for MetaValueStruct {
@@ -509,13 +578,12 @@ impl HasPrefix for MetaValueStruct {
     }
 }
 
-/// Strip one outer `Option<...>` wrapper from a type token stream.
+/// Strip one outer `Option<...>` wrapper from a type.
 ///
 /// The metadata `bridge_type` for `Result<Option<T>, E>` keeps the `Option`
 /// so the schema can record it; C signatures need the bare `T`.
-pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
-    let ty: syn::Type = syn::parse2(tokens.clone()).ok()?;
-    let syn::Type::Path(path) = &ty else {
+pub fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
         return None;
     };
     let segment = path.path.segments.last()?;
@@ -528,7 +596,7 @@ pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
     let syn::GenericArgument::Type(inner) = args.args.first()? else {
         return None;
     };
-    Some(quote! { #inner })
+    Some(inner)
 }
 
 /// Classify a return type that wraps a registered value struct in `Option`.
@@ -540,17 +608,13 @@ pub fn option_inner_tokens(tokens: &TokenStream) -> Option<TokenStream> {
 ///
 /// The input is the *Rust* type: callers that emit code must strip the wrapper
 /// from `bridge_type` instead, so the inner type stays definition-site resolved.
-pub fn option_value_struct_inner(
-    tokens: &TokenStream,
+pub fn option_value_struct_inner<'a>(
+    ty: &'a syn::Type,
     value_names: &std::collections::HashSet<String>,
-) -> Option<TokenStream> {
-    let inner = option_inner_tokens(tokens)?;
-    let ty: syn::Type = syn::parse2(inner).ok()?;
-    let syn::Type::Path(path) = &ty else {
-        return None;
-    };
-    let name = path.path.segments.last()?.ident.to_string();
-    value_names.contains(&name).then(|| quote! { #ty })
+) -> Option<&'a syn::Type> {
+    let inner = option_inner(ty)?;
+    let name = type_last_name(inner)?;
+    value_names.contains(&name).then_some(inner)
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +650,7 @@ pub struct MetaImplementable {
     pub wrapper_name: TokenStream,
     /// Lifetime parameters on the trait definition (e.g. `[a]` for `trait Snapshot<'a>`).
     pub trait_lifetimes: Vec<Ident>,
+    pub associated_types: Vec<MetaAssociatedType>,
     pub methods: Vec<MetaMethod>,
     /// Number of methods that belong to this trait (not supertrait methods).
     /// The first `own_method_count` entries in `methods` are this trait's
@@ -630,6 +695,8 @@ pub struct MetaTraitImpl {
     /// or `[]` from `impl<'a> Trait<'a> for Widget`). Used to correctly parameterize the struct
     /// in generated impl blocks — only the struct's own lifetimes, not the impl block's.
     pub struct_lifetime_args: Vec<String>,
+    /// `type X = T;` items of the impl, as written.
+    pub associated_types: Vec<MetaAssociatedTypeBinding>,
     pub methods: Vec<MetaMethod>,
     /// `#[cfg(...)]` predicate for the entire trait impl. `None` = unconditional.
     pub cfg_predicate: Option<TokenStream>,
@@ -671,6 +738,13 @@ fn parse_parenthesized_tokens(input: ParseStream) -> syn::Result<TokenStream> {
     content.parse()
 }
 
+/// A parenthesized type, parsed once here so every consumer gets a `syn::Type`.
+fn parse_parenthesized_type(input: ParseStream) -> syn::Result<syn::Type> {
+    let content;
+    syn::parenthesized!(content in input);
+    content.parse()
+}
+
 fn parse_bool(input: ParseStream) -> syn::Result<bool> {
     let lit: LitBool = input.parse()?;
     Ok(lit.value())
@@ -706,6 +780,16 @@ fn parse_optional_cfg_predicate(input: ParseStream) -> syn::Result<Option<TokenS
         }
     }
     Ok(None)
+}
+
+/// Parse a `(predicate tokens)` group, empty for an unconditional item.
+fn parse_optional_parenthesized_cfg(input: ParseStream) -> syn::Result<Option<TokenStream>> {
+    let tokens = parse_parenthesized_tokens(input)?;
+    if tokens.is_empty() {
+        return Ok(None);
+    }
+    crate::cfg::from_tokens(&tokens)?;
+    Ok(Some(tokens))
 }
 
 /// Parse a comma-separated list inside the given delimiter.
@@ -867,13 +951,13 @@ impl syn::parse::Parse for MetaMethod {
                 let ffi_name = parse_string(input)?;
                 parse_comma(input)?;
 
-                expect_key(input, "replaces_self")?;
-                let replaces_self = parse_bool(input)?;
+                expect_key(input, "returns_self")?;
+                let returns_self = parse_bool(input)?;
                 parse_comma(input)?;
 
                 MetaMethodContext::Exportable {
                     ffi_name,
-                    replaces_self,
+                    returns_self,
                 }
             }
             "definition" => {
@@ -925,7 +1009,7 @@ impl syn::parse::Parse for MetaMethod {
         parse_comma(input)?;
 
         expect_key(input, "rust_ret")?;
-        let rust_ret = parse_parenthesized_tokens(input)?;
+        let rust_ret = parse_parenthesized_type(input)?;
         parse_comma(input)?;
 
         // Optional: cfg = (predicate tokens),
@@ -960,13 +1044,14 @@ impl syn::parse::Parse for MetaMethod {
     }
 }
 
-/// Parse `bridge_type = (...), rust_type = (...), [foreign_crate = (...),] [foreign_c_name = (...),]` type pair.
+/// Parse `bridge_type = (...), rust_type = (...), [foreign_crate = (...),] [foreign_c_name = (...),]
+/// [associated = (Name, Bound),]` type pair.
 fn parse_type_pair(input: ParseStream) -> syn::Result<MetaTypePair> {
     expect_key(input, "bridge_type")?;
-    let bridge_type = parse_parenthesized_tokens(input)?;
+    let bridge_type = parse_parenthesized_type(input)?;
     parse_comma(input)?;
     expect_key(input, "rust_type")?;
-    let rust_type = parse_parenthesized_tokens(input)?;
+    let rust_type = parse_parenthesized_type(input)?;
     parse_comma(input)?;
     // Optional: foreign_crate = (tokens),
     let foreign_crate = if input.peek(Ident)
@@ -998,11 +1083,30 @@ fn parse_type_pair(input: ParseStream) -> syn::Result<MetaTypePair> {
     } else {
         None
     };
+    // Optional: associated = (Name, Bound),
+    let associated = if input.peek(Ident)
+        && input
+            .fork()
+            .parse::<Ident>()
+            .is_ok_and(|id| id == "associated")
+    {
+        expect_key(input, "associated")?;
+        let content;
+        syn::parenthesized!(content in input);
+        let name: Ident = content.parse()?;
+        content.parse::<Token![,]>()?;
+        let bound: Ident = content.parse()?;
+        parse_comma(input)?;
+        Some(MetaAssociatedReturn { name, bound })
+    } else {
+        None
+    };
     Ok(MetaTypePair {
         bridge_type,
         rust_type,
         foreign_crate,
         foreign_c_name,
+        associated,
     })
 }
 
@@ -1028,10 +1132,46 @@ impl syn::parse::Parse for MetaParam {
                 parse_comma(input)?;
                 MetaParamKind::StrSlice
             }
-            "primitive_slice" => {
+            "value_slice" => {
                 parse_comma(input)?;
                 let types = parse_type_pair(input)?;
-                MetaParamKind::PrimitiveSlice(types)
+                MetaParamKind::ValueSlice(types)
+            }
+            // `access` precedes the type pair: the parser reads the kind's
+            // own fields before the shared pair.
+            "fixed_array" => {
+                parse_comma(input)?;
+                expect_key(input, "access")?;
+                let access: Ident = input.parse()?;
+                let access = match access.to_string().as_str() {
+                    "owned" => ArrayAccess::Owned,
+                    "shared" => ArrayAccess::Shared,
+                    "mutable" => ArrayAccess::Mut,
+                    other => {
+                        return Err(syn::Error::new(
+                            access.span(),
+                            format!("unknown array access `{other}`"),
+                        ));
+                    }
+                };
+                parse_comma(input)?;
+                expect_key(input, "len")?;
+                let len: syn::LitInt = input.parse()?;
+                parse_comma(input)?;
+                expect_key(input, "ref_lifetime")?;
+                let ref_lifetime = parse_bracketed_list(input, Ident::parse_any)?;
+                if ref_lifetime.len() > 1 {
+                    return Err(input.error("array borrow has more than one lifetime"));
+                }
+                let ref_lifetime = ref_lifetime.into_iter().next();
+                parse_comma(input)?;
+                let types = parse_type_pair(input)?;
+                MetaParamKind::FixedArray {
+                    pair: types,
+                    access,
+                    len: len.base10_parse()?,
+                    ref_lifetime,
+                }
             }
             "impl_trait" => {
                 parse_comma(input)?;
@@ -1112,7 +1252,13 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
-                Ok(MetaReturn::ResultNeverOk { err_ident })
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(MetaReturn::ResultNeverOk {
+                    err_ident,
+                    err_type,
+                })
             }
             "value" => {
                 let content;
@@ -1140,8 +1286,15 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
 
-                Ok(MetaReturn::Result { ok, err_ident })
+                Ok(MetaReturn::Result {
+                    ok,
+                    err_ident,
+                    err_type,
+                })
             }
             other => Err(syn::Error::new(
                 kind.span(),
@@ -1198,11 +1351,15 @@ impl syn::parse::Parse for MetaError {
             expect_key(&inner, "data")?;
             let data = inner.parse()?;
             parse_comma(&inner)?;
+            expect_key(&inner, "unknown")?;
+            let unknown = inner.parse::<syn::LitBool>()?.value;
+            parse_comma(&inner)?;
             Ok(MetaErrorVariant {
                 name,
                 code,
                 message,
                 data,
+                unknown,
             })
         })?;
         parse_comma(input)?;
@@ -1237,7 +1394,20 @@ impl syn::parse::Parse for MetaErrorField {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let kind: Ident = input.parse()?;
         match kind.to_string().as_str() {
-            "typed" => Ok(Self::Typed(parse_parenthesized_tokens(input)?)),
+            "typed" => {
+                let content;
+                syn::parenthesized!(content in input);
+                expect_key(&content, "rust_type")?;
+                let rust_type = Box::new(parse_parenthesized_type(&content)?);
+                parse_comma(&content)?;
+                expect_key(&content, "bridge_type")?;
+                let bridge_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(Self::Typed {
+                    rust_type,
+                    bridge_type,
+                })
+            }
             "opaque" => Ok(Self::Opaque),
             _ => Err(syn::Error::new(kind.span(), "expected `typed` or `opaque`")),
         }
@@ -1252,13 +1422,22 @@ impl syn::parse::Parse for MetaEnum {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         input.parse::<Token![@]>()?;
         let tag: Ident = input.parse()?;
-        if tag != "exported_enum" {
-            return Err(syn::Error::new(tag.span(), "expected `exported_enum`"));
-        }
+        let bitflags = match tag.to_string().as_str() {
+            "exported_enum" => false,
+            "exported_bitflags" => true,
+            _ => {
+                let msg = "expected `exported_enum` or `exported_bitflags`";
+                return Err(syn::Error::new(tag.span(), msg));
+            }
+        };
         parse_comma(input)?;
 
         expect_key(input, "name")?;
         let name: Ident = input.parse()?;
+        parse_comma(input)?;
+
+        expect_key(input, "bridge_type")?;
+        let bridge_type = parse_parenthesized_tokens(input)?;
         parse_comma(input)?;
 
         expect_key(input, "prefix")?;
@@ -1287,59 +1466,9 @@ impl syn::parse::Parse for MetaEnum {
         let cfg_predicate = parse_optional_cfg_predicate(input)?;
 
         Ok(MetaEnum {
+            bitflags,
             name,
-            prefix,
-            repr,
-            variants,
-            cfg_predicate,
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Bitflags metadata parsing
-// ---------------------------------------------------------------------------
-
-impl syn::parse::Parse for MetaBitflags {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        input.parse::<Token![@]>()?;
-        let tag: Ident = input.parse()?;
-        if tag != "exported_bitflags" {
-            return Err(syn::Error::new(tag.span(), "expected `exported_bitflags`"));
-        }
-        parse_comma(input)?;
-
-        expect_key(input, "name")?;
-        let name: Ident = input.parse()?;
-        parse_comma(input)?;
-
-        expect_key(input, "prefix")?;
-        let prefix = parse_string(input)?;
-        parse_comma(input)?;
-
-        expect_key(input, "repr")?;
-        let repr = parse_string(input)?;
-        parse_comma(input)?;
-
-        expect_key(input, "variants")?;
-        let variants = parse_bracketed_list(input, |content| {
-            let inner;
-            syn::braced!(inner in content);
-            expect_key(&inner, "name")?;
-            let name: Ident = inner.parse()?;
-            parse_comma(&inner)?;
-            expect_key(&inner, "value")?;
-            let value: syn::LitInt = inner.parse()?;
-            let value = value.base10_parse::<u64>()?;
-            parse_comma(&inner)?;
-            Ok(MetaEnumVariant { name, value })
-        })?;
-        parse_comma(input)?;
-
-        let cfg_predicate = parse_optional_cfg_predicate(input)?;
-
-        Ok(MetaBitflags {
-            name,
+            bridge_type,
             prefix,
             repr,
             variants,
@@ -1365,8 +1494,16 @@ impl syn::parse::Parse for MetaValueStruct {
         let name: Ident = input.parse()?;
         parse_comma(input)?;
 
+        expect_key(input, "bridge_type")?;
+        let bridge_type = parse_parenthesized_tokens(input)?;
+        parse_comma(input)?;
+
         expect_key(input, "prefix")?;
         let prefix = parse_string(input)?;
+        parse_comma(input)?;
+
+        expect_key(input, "lifetimes")?;
+        let lifetimes = parse_bracketed_list(input, Ident::parse_any)?;
         parse_comma(input)?;
 
         expect_key(input, "fields")?;
@@ -1376,11 +1513,15 @@ impl syn::parse::Parse for MetaValueStruct {
             expect_key(&inner, "name")?;
             let field_name: Ident = inner.parse()?;
             parse_comma(&inner)?;
+            expect_key(&inner, "bridge_type")?;
+            let bridge_type = parse_parenthesized_type(&inner)?;
+            parse_comma(&inner)?;
             expect_key(&inner, "rust_type")?;
-            let rust_type = parse_parenthesized_tokens(&inner)?;
+            let rust_type = parse_parenthesized_type(&inner)?;
             parse_comma(&inner)?;
             Ok(MetaValueField {
                 name: field_name,
+                bridge_type,
                 rust_type,
             })
         })?;
@@ -1390,7 +1531,9 @@ impl syn::parse::Parse for MetaValueStruct {
 
         Ok(MetaValueStruct {
             name,
+            bridge_type,
             prefix,
+            lifetimes,
             fields,
             cfg_predicate,
         })
@@ -1481,6 +1624,26 @@ impl syn::parse::Parse for MetaImplementable {
         let trait_lifetimes = parse_parenthesized_list(input, |inner| inner.parse::<Ident>())?;
         parse_comma(input)?;
 
+        expect_key(input, "associated_types")?;
+        let associated_types = parse_bracketed_list(input, |inner| {
+            let content;
+            syn::parenthesized!(content in inner);
+            let name: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let bound: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let requires_static = parse_bool(&content)?;
+            content.parse::<Token![,]>()?;
+            let cfg_predicate = parse_optional_parenthesized_cfg(&content)?;
+            Ok(MetaAssociatedType {
+                name,
+                bound,
+                requires_static,
+                cfg_predicate,
+            })
+        })?;
+        parse_comma(input)?;
+
         expect_key(input, "vtable_methods")?;
         let methods = parse_bracketed_list(input, |inner| inner.parse::<MetaMethod>())?;
         parse_comma(input)?;
@@ -1536,6 +1699,7 @@ impl syn::parse::Parse for MetaImplementable {
             type_tag,
             wrapper_name,
             trait_lifetimes,
+            associated_types,
             methods,
             own_method_count,
             num_slots,
@@ -1595,6 +1759,23 @@ impl syn::parse::Parse for MetaTraitImpl {
         let struct_lifetime_args = parse_bracketed_list(input, parse_string)?;
         parse_comma(input)?;
 
+        expect_key(input, "associated_types")?;
+        let associated_types = parse_bracketed_list(input, |inner| {
+            let content;
+            syn::parenthesized!(content in inner);
+            let name: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let ty = parse_parenthesized_type(&content)?;
+            content.parse::<Token![,]>()?;
+            let cfg_predicate = parse_optional_parenthesized_cfg(&content)?;
+            Ok(MetaAssociatedTypeBinding {
+                name,
+                ty,
+                cfg_predicate,
+            })
+        })?;
+        parse_comma(input)?;
+
         expect_key(input, "methods")?;
         let methods = parse_bracketed_list(input, |inner| inner.parse::<MetaMethod>())?;
         parse_comma(input)?;
@@ -1610,6 +1791,7 @@ impl syn::parse::Parse for MetaTraitImpl {
             lifetimes,
             trait_lifetime_args,
             struct_lifetime_args,
+            associated_types,
             methods,
             cfg_predicate,
         })
@@ -1630,33 +1812,26 @@ pub fn type_last_name(ty: &syn::Type) -> Option<String> {
     }
 }
 
-/// Extract the `Ok` type from `Result<OkType, ErrType>` tokens.
-///
-/// If the tokens don't parse as a `Result<...>`, returns the input unchanged.
-pub fn extract_result_ok_type(tokens: &TokenStream) -> TokenStream {
-    if let Ok(ty) = syn::parse2::<syn::Type>(tokens.clone())
-        && let syn::Type::Path(tp) = &ty
+/// The `Ok` type of a `Result<OkType, ErrType>`, or the type itself.
+fn result_ok_type(ty: &syn::Type) -> &syn::Type {
+    if let syn::Type::Path(tp) = ty
         && let Some(last) = tp.path.segments.last()
         && last.ident == "Result"
         && let syn::PathArguments::AngleBracketed(args) = &last.arguments
         && let Some(syn::GenericArgument::Type(ok_ty)) = args.args.first()
     {
-        return quote! { #ok_ty };
+        return ok_ty;
     }
-    tokens.clone()
+    ty
 }
 
 /// Check if a `Result<T, E>` return type has an `Ok` type that is a handle,
-/// using the original Rust return type tokens (not aliased `bridge_type`).
+/// using the original Rust return type (not the aliased `bridge_type`).
 pub fn is_result_ok_handle(
-    rust_ret: &TokenStream,
+    rust_ret: &syn::Type,
     handle_names: &std::collections::HashSet<String>,
 ) -> bool {
-    let ok_tokens = extract_result_ok_type(rust_ret);
-    let Ok(ok_ty) = syn::parse2::<syn::Type>(ok_tokens) else {
-        return false;
-    };
-    type_last_name(&ok_ty)
+    type_last_name(result_ok_type(rust_ret))
         .map(|name| name == "Self" || handle_names.contains(&name))
         .unwrap_or(false)
 }

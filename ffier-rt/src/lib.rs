@@ -5,7 +5,11 @@ use core::marker::PhantomData;
 
 mod ffi_type;
 pub use ffi_type::{
-    ClientHandle, FfiBorrow, FfiErrorPayload, FfiHandle, FfiType, FromC, IntoC, NativeHandle,
+    ClientHandle, FfiBorrow, FfiErrorPayload, FfiHandle, FfiTransparent, FfiType,
+    FfierForeignMutSlot, FromC, IntoC, NativeHandle, ffier_array_from_c, ffier_array_into_c,
+    ffier_array_ptr, ffier_array_ptr_mut, ffier_array_ref, ffier_array_ref_mut,
+    ffier_assert_transparent, ffier_erase_lifetimes, ffier_free_bytes, ffier_slice_c,
+    ffier_slice_rust,
 };
 
 /// Callback handle retaining its owned value (`Box<T>`) or borrow type.
@@ -330,11 +334,32 @@ impl FfierBytes {
     };
 
     /// # Safety
-    /// `data` must be valid for `len` bytes, or null (returns `&[]`).
+    /// As [`FfierBytes::into_bytes`].
     pub unsafe fn as_bytes(&self) -> &[u8] {
-        if self.data.is_null() {
+        unsafe { self.into_bytes() }
+    }
+
+    /// Borrow the bytes for the caller's lifetime.
+    ///
+    /// A zero length is the empty slice whatever `data` is, so C may pass
+    /// `{NULL, 0}` for an empty string. Every conversion of these bytes goes
+    /// through here, since `from_raw_parts` rejects a null pointer even for an
+    /// empty slice.
+    ///
+    /// # Safety
+    /// For a nonzero length, `data` must be valid for reads of `len` bytes for
+    /// `'a`.
+    ///
+    /// # Panics
+    /// If `data` is null and `len` is not zero.
+    pub unsafe fn into_bytes<'a>(self) -> &'a [u8] {
+        if self.len == 0 {
             &[]
         } else {
+            assert!(
+                !self.data.is_null(),
+                "ffier: bytes with a length must not be null"
+            );
             unsafe { core::slice::from_raw_parts(self.data, self.len) }
         }
     }
@@ -369,15 +394,8 @@ impl FfierBytes {
     /// the conversion cannot fail, so only `data`'s validity for `len` bytes
     /// is required, and the result must not outlive the buffer.
     pub unsafe fn as_path<'a>(self) -> &'a std::path::Path {
-        // SAFETY: the caller guarantees `data` is valid for `len` bytes. A
-        // zero-length buffer may carry a null pointer, which `from_raw_parts`
-        // rejects, so borrow the empty slice instead — the same null-means-empty
-        // rule `as_bytes` uses.
-        let bytes: &[u8] = if self.len == 0 {
-            &[]
-        } else {
-            unsafe { core::slice::from_raw_parts(self.data, self.len) }
-        };
+        // SAFETY: the caller guarantees `data` is valid for `len` bytes.
+        let bytes = unsafe { self.into_bytes() };
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
@@ -463,13 +481,20 @@ impl FfierMutBytes {
     }
 
     /// # Safety
-    /// For nonempty buffers, `data` must be non-null and valid for reads and
-    /// writes of `len` initialized bytes for `'a`. The buffer must be exclusively
-    /// accessible for `'a`.
+    /// For nonempty buffers, `data` must be valid for reads and writes of `len`
+    /// initialized bytes for `'a`. The buffer must be exclusively accessible
+    /// for `'a`.
+    ///
+    /// # Panics
+    /// If `data` is null and `len` is not zero.
     pub unsafe fn into_bytes<'a>(self) -> &'a mut [u8] {
         if self.len == 0 {
             &mut []
         } else {
+            assert!(
+                !self.data.is_null(),
+                "ffier: bytes with a length must not be null"
+            );
             unsafe { core::slice::from_raw_parts_mut(self.data, self.len) }
         }
     }

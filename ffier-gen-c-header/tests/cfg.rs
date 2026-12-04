@@ -1,9 +1,10 @@
 use ffier_gen_c_header::{Options, UnspecifiedFeatures, generate};
-use ffier_schema::{Cfg, Library};
+use ffier_schema::{Cfg, Library, SCHEMA_VERSION};
 use serde_json::{Value, json};
 
 fn schema() -> Value {
     json!({
+        "metadata": {"version": SCHEMA_VERSION},
         "prefix": "ft",
         "type_registry": {
             "Result": {"kind": {"primitive": {"c_type": "FtResult"}}, "bless": "result"},
@@ -17,6 +18,17 @@ fn schema() -> Value {
         },
         "exported_types": [], "errors": [], "traits": [], "trait_impls": []
     })
+}
+
+#[test]
+fn rejects_incompatible_schema_versions() {
+    let mut library: Library = serde_json::from_value(schema()).unwrap();
+    for version in ["0.3.1", "99.0.0"] {
+        library.metadata.version = version.into();
+        let error = generate(&library, "TEST_H", &Options::default()).unwrap_err();
+        assert!(error.contains(version), "{error}");
+        assert!(error.contains(SCHEMA_VERSION), "{error}");
+    }
 }
 
 fn header(schema: Value) -> String {
@@ -59,7 +71,7 @@ fn conditional_sections_and_methods_use_library_guards() {
     let mut schema = schema();
     schema["primitives_prefix"] = json!("shared");
     schema["exported_types"] = json!([{
-        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "replaces_self_by_value": false,
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy",
         "cfg": Cfg::Feature("owner".into()),
         "methods": [method("widget_run", Some(Cfg::Feature("files".into())), None)]
     }]);
@@ -132,7 +144,7 @@ fn conditional_sections_and_methods_use_library_guards() {
 fn conditional_owners_keep_handles_used_by_unconditional_signatures() {
     let mut schema = schema();
     schema["exported_types"] = json!([{
-        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "replaces_self_by_value": false,
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy",
         "cfg": Cfg::Feature("owner".into()),
         "methods": [method("run", None, None)]
     }]);
@@ -180,6 +192,160 @@ fn conditional_owners_keep_handles_used_by_unconditional_signatures() {
             }
         }
     }
+}
+
+#[test]
+fn parameterless_functions_declare_a_void_prototype() {
+    let mut schema = schema();
+    let mut new = method("new", None, None);
+    new["receiver"] = json!("none");
+    new["ffi_name"] = json!("ft_widget_new");
+    new["ret"] = json!({"return_kind": "value", "type": "Widget"});
+    schema["exported_types"] = json!([{
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "methods": [new]
+    }]);
+    let header = header(schema);
+    assert!(
+        header
+            .contains("FtWidget ft_widget_new(void);\ntypedef FtWidget (*ft_widget_new_fn)(void);")
+    );
+    assert!(!header.contains("();"));
+    #[cfg(unix)]
+    c_compiler(&header, &["-fsyntax-only", "-Wstrict-prototypes"]);
+}
+
+#[test]
+fn windows_handles_are_declared_handle_with_windows_h() {
+    let mut schema_with_handles = schema();
+    let registry = &mut schema_with_handles["type_registry"];
+    registry["RawHandle"] =
+        json!({"kind": {"primitive": {"c_type": "HANDLE"}}, "bless": "raw_handle"});
+    for (alias, bless) in [
+        ("BorrowedHandle", "borrowed_handle"),
+        ("OwnedHandle", "owned_handle"),
+    ] {
+        registry[alias] = json!({"kind": {"alias": {"alias_of": "RawHandle"}}, "bless": bless});
+    }
+    // The API names only `OwnedHandle`.
+    schema_with_handles["free_functions"] = json!([{
+        "name": "close", "ffi_name": "ft_close", "cfg": Cfg::Windows,
+        "params": [{"name": "handle", "param_kind": "regular", "type": "OwnedHandle"}],
+        "ret": {"return_kind": "void"}
+    }]);
+    // Pruning the schema keeps `RawHandle`, which `OwnedHandle` aliases, so
+    // the header still knows to include `<windows.h>`.
+    let library: Library = serde_json::from_value(schema_with_handles.clone()).unwrap();
+    let referenced = library.referenced_types();
+    assert!(referenced.contains("RawHandle") && !referenced.contains("BorrowedHandle"));
+
+    let with_handles = header(schema_with_handles);
+    assert!(with_handles.contains("#else\n#include <windows.h>\n"));
+    assert!(with_handles.contains(
+        "#if defined(_WIN32)\nvoid ft_close(HANDLE handle /* ownership moves to the callee, also on failure */);"
+    ));
+    assert!(!header(schema()).contains("windows.h"));
+}
+
+#[test]
+fn cpp_callers_see_the_declarations_with_c_linkage() {
+    let header = header(schema());
+    let open = header
+        .find("#ifdef __cplusplus\nextern \"C\" {\n#endif\n")
+        .unwrap();
+    assert!(header[..open].contains("#include <stdint.h>"));
+    assert!(header.ends_with("#ifdef __cplusplus\n}\n#endif\n\n#endif /* TEST_H */\n"));
+}
+
+#[test]
+fn names_c_or_cpp_cannot_read_get_a_trailing_underscore() {
+    let mut schema = schema();
+    let field = |name: &str| json!({"name": name, "type": "Result"});
+    schema["type_registry"]["Streams"] = json!({"kind": {"value_struct": {"c_name": "FtStreams"}}});
+    schema["value_structs"] = json!([{
+        "name": "Streams", "c_name": "FtStreams",
+        "fields": [field("stdout"), field("count"), field("NULL")]
+    }]);
+    schema["traits"] = json!([processor(
+        vec![
+            method("default", None, Some(0)),
+            method("drop", None, Some(1))
+        ],
+        2
+    )]);
+    let params: Vec<Value> = [
+        "stdin", "new", "new_", "linux", "ERROR", "_Bool", "handle", "count",
+    ]
+    .into_iter()
+    .map(|name| json!({"name": name, "param_kind": "regular", "type": "Result"}))
+    .collect();
+    let slice = json!({
+        "name": "items", "param_kind": "slice", "element": {"type": "Result"}, "c_params": [
+            {"name": "items", "c_type": "const FtResult*"},
+            {"name": "items_len", "c_type": "size_t"}
+        ]
+    });
+    let length = json!({"name": "items_len", "param_kind": "regular", "type": "Result"});
+    schema["free_functions"] = json!([
+        {"name": "attach", "ffi_name": "ft_attach", "params": params, "ret": {"return_kind": "void"}},
+        {"name": "fill", "ffi_name": "ft_fill", "params": [slice, length], "ret": {"return_kind": "void"}}
+    ]);
+    // A method's receiver is `handle`, so its own `handle` parameter is renamed.
+    let mut set = method("set", None, None);
+    set["params"] = json!([{"name": "handle", "param_kind": "regular", "type": "Result"}]);
+    schema["exported_types"] = json!([{
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "methods": [set]
+    }]);
+    let header = header(schema);
+    // A keyword or macro, and a name another one already took, each get `_`.
+    assert!(header.contains(
+        "void ft_attach(FtResult stdin_, FtResult new_, FtResult new__, FtResult linux_, \
+         FtResult ERROR_, FtResult _Bool_, FtResult handle, FtResult count);"
+    ));
+    assert!(header.contains("void ft_processor_set(FtWidget handle, FtResult handle_);"));
+    // A slice's length parameter is generated, and keeps clear of a
+    // parameter spelled the same.
+    assert!(
+        header.contains(
+            "void ft_fill(const FtResult* items, size_t items_len, FtResult items_len_);"
+        )
+    );
+    assert!(header.contains("    FtResult stdout_;\n    FtResult count;\n    FtResult NULL_;\n"));
+    assert!(header.contains("    void (*default_)(void* self_data);\n"));
+    assert!(header.contains("    void (*drop_)(void* self_data);\n"));
+    #[cfg(unix)]
+    {
+        // `<stdio.h>` defines `stdin` and `stdout`, GNU C `linux`, and
+        // `<windows.h>` `ERROR`.
+        let source = format!("#include <stdio.h>\n{header}");
+        c_compiler(&source, &["-fsyntax-only", "-std=gnu11", "-DERROR=0"]);
+        cpp_compiler(&source, &["-fsyntax-only", "-DERROR=0"]);
+    }
+}
+
+#[test]
+fn constants_in_the_guard_macro_namespace_return_errors() {
+    // `CfgFeature::X` would define `FT_CFG_FEATURE_X`, the macro that the
+    // guard of its own `not(feature = "x")` tests.
+    let mut schema = schema();
+    schema["enum_constants"] = json!([{
+        "name": "CfgFeature", "cfg": Cfg::Not(Box::new(Cfg::Feature("x".into()))),
+        "variants": [{"name": "X", "c_name": "FT_CFG_FEATURE_X", "value": 1}]
+    }]);
+    let library: Library = serde_json::from_value(schema).unwrap();
+    let options = Options {
+        unspecified_features: UnspecifiedFeatures::Guard,
+        ..Options::default()
+    };
+    let error = generate(&library, "TEST_H", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_X`"), "{error}");
+
+    // So would a primitives prefix (`FT_CFG_FEATURE_STR(s)`) or a header guard.
+    let mut library: Library = serde_json::from_value(self::schema()).unwrap();
+    let error = generate(&library, "FT_CFG_FEATURE_X", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_X`"), "{error}");
+    library.primitives_prefix = Some("ft_cfg_feature".into());
+    let error = generate(&library, "TEST_H", &options).unwrap_err();
+    assert!(error.contains("`FT_CFG_FEATURE_`"), "{error}");
 }
 
 #[test]
@@ -255,7 +421,7 @@ fn invalid_or_colliding_guard_names_return_errors() {
 
     let mut owner_schema = schema();
     owner_schema["exported_types"] = json!([{
-        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy", "replaces_self_by_value": false,
+        "name": "Widget", "destroy_ffi_name": "ft_widget_destroy",
         "cfg": Cfg::Feature("foo-bar".into()),
         "methods": [method("run", Some(Cfg::Feature("foo_bar".into())), None)]
     }]);
@@ -485,8 +651,11 @@ fn platform_assumptions_resolve_exact_os_and_keep_unknown_unix_status() {
         },
     )
     .unwrap();
-    assert!(output.contains("#if defined(_WIN32)\nvoid ft_windows(void);\n#endif"));
-    assert!(output.contains("#if defined(_WIN32)\nvoid ft_windows_os(void);\n#endif"));
+    // Consecutive declarations under the same guard share one block.
+    assert!(output.contains(
+        "#if defined(_WIN32)\nvoid ft_windows(void);\n\nvoid ft_windows_os(void);\n#endif"
+    ));
+    assert_eq!(output.matches("#if defined(_WIN32)").count(), 1);
     assert!(!output.contains("ft_unix("));
 }
 
@@ -690,12 +859,23 @@ fn conflicting_or_unsupported_assumptions_return_errors() {
 
 #[cfg(unix)]
 fn c_compiler(source: &str, arguments: &[&str]) -> String {
+    compiler(["cc", "-std=c11", "-x", "c"], source, arguments)
+}
+
+#[cfg(unix)]
+fn cpp_compiler(source: &str, arguments: &[&str]) -> String {
+    compiler(["c++", "-std=c++17", "-x", "c++"], source, arguments)
+}
+
+#[cfg(unix)]
+fn compiler([command, standard @ ..]: [&str; 4], source: &str, arguments: &[&str]) -> String {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
-    let mut child = Command::new("cc")
-        .args(["-std=c11", "-Werror", "-x", "c", "-"])
+    let mut child = Command::new(command)
+        .args(standard)
+        .args(["-Werror", "-"])
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -715,4 +895,52 @@ fn c_compiler(source: &str, arguments: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// A slot returning an associated type states the bound's thread-safety
+/// requirements, which safe Rust relies on for the returned object.
+#[test]
+fn associated_returns_state_the_bound_guarantees() {
+    let mut schema = schema();
+    schema["type_registry"]["i32"] = json!({"kind": {"primitive": {"c_type": "int32_t"}}});
+    schema["type_registry"]["Screen"] =
+        json!({"kind": {"trait": {"c_name": "FtScreen"}}, "type_tag": 3});
+    schema["type_registry"]["Factory"] =
+        json!({"kind": {"trait": {"c_name": "FtFactory"}}, "type_tag": 4});
+    let screen = json!({
+        "name": "Screen", "destroy_ffi_name": "ft_screen_destroy",
+        "type_tag_constant": "FT_SCREEN_TYPE_TAG", "vtable_struct_c_name": "FtScreenVtable",
+        "wrapper_c_name": "FtVtableScreen", "vtable_struct_name": "ScreenVtable",
+        "wrapper_name": "VtableScreen", "thread_safety": {"send": true, "sync": true},
+        "methods": [{
+            "name": "draw", "receiver": "mut",
+            "params": [{"name": "value", "param_kind": "regular", "type": "i32"}],
+            "ret": {"return_kind": "value", "type": "i32"}, "ffi_name": "ft_screen_draw",
+            "trait_definition": {"index": 0, "has_default": false}
+        }],
+        "own_method_count": 1, "num_slots": 1
+    });
+    let factory = json!({
+        "name": "Factory", "destroy_ffi_name": "ft_factory_destroy",
+        "type_tag_constant": "FT_FACTORY_TYPE_TAG", "vtable_struct_c_name": "FtFactoryVtable",
+        "wrapper_c_name": "FtVtableFactory", "vtable_struct_name": "FactoryVtable",
+        "wrapper_name": "VtableFactory",
+        "associated_types": [{"name": "Instance", "bound": "Screen"}],
+        "methods": [{
+            "name": "create", "receiver": "mut", "params": [],
+            "ret": {"return_kind": "value", "type": "Screen", "associated_type": "Instance"},
+            "trait_definition": {"index": 0, "has_default": false}
+        }],
+        "own_method_count": 1, "num_slots": 1
+    });
+    schema["traits"] = json!([screen, factory]);
+    let header = header(schema);
+    assert!(
+        header.contains("It must be Send: the library may use and destroy it on another thread."),
+        "{header}"
+    );
+    assert!(
+        header.contains("It must be Sync: the library may call it from several threads at once."),
+        "{header}"
+    );
 }

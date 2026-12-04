@@ -57,23 +57,26 @@ pub fn write_rust_client(
     if let Some(transform) = transform {
         transform(&mut lib);
     }
-    let src = ffier_gen_rust_client::generate(&lib);
+    let src = ffier_gen_rust_client::generate(&lib).map_err(CodegenError::InvalidSchema)?;
     let out = out_dir.join("generated.rs");
     std::fs::write(&out, &src)
         .map_err(|e| CodegenError::InvalidSchema(format!("write {}: {e}", out.display())))?;
     Ok(src)
 }
 
-/// Backward-compatibility transform: remove `label` from the `Fruit` trait.
-///
-/// The compat crate links v1-style client bindings (no `Fruit::label`,
-/// slot reserved) against the current v2 library to verify the empty-slot
-/// default-dispatch fallback.
-pub fn remove_fruit_label(lib: &mut Library) {
+/// Generate v1 bindings without the newer method and error variant.
+pub fn use_v1_schema(lib: &mut Library) {
     for trait_ in &mut lib.traits {
         if trait_.name == "Fruit" {
             trait_.methods.retain(|m| m.name != "label");
             trait_.own_method_count = trait_.methods.len();
+        }
+    }
+    for error in &mut lib.errors {
+        if error.name == "TestError" {
+            error
+                .variants
+                .retain(|variant| variant.name != "NumericError");
         }
     }
 }

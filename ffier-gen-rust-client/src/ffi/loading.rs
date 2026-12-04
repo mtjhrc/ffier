@@ -26,13 +26,7 @@ pub(super) fn symbol_to_variant(c_name: &str) -> String {
 }
 
 /// Emit shared metadata and the feature-selected loading API.
-pub(crate) fn emit_symbol_api(
-    out: &mut String,
-    symbols: &[SymbolInfo],
-    handle_allocator: Option<&str>,
-) {
-    out.push_str("/// FFI symbol loading and client configuration.\npub mod ffi {\n");
-
+pub(crate) fn emit_symbol_api(out: &mut String, symbols: &[SymbolInfo], always_loaded: &[String]) {
     // Resolve ABI types in the library API's scope, separate from loader types
     // such as Symbol and LoadError, which may also be user-defined type names.
     out.push_str(
@@ -260,7 +254,7 @@ pub(super) fn __ffier_symbol<F>(symbol: Symbol, slot: &std::sync::OnceLock<F>) -
     slot.get().unwrap_or_else(|| {
         match __FFIER_POLICY.get_or_init(|| LoadPolicy::Lazy) {
             LoadPolicy::Explicit => panic!(
-                "symbol `{}` not loaded; call ffi::require() first", symbol.c_name()),
+                "symbol `{}` not loaded; call ffier::require() first", symbol.c_name()),
             LoadPolicy::Lazy => require(&[symbol]).unwrap_or_else(|error|
                 panic!("failed to load symbol `{}`: {error}", symbol.c_name())),
         }
@@ -300,7 +294,10 @@ impl From<libloading::Error> for LoadError {
 /// Load requested symbols from this client's configured source, skipping
 /// initialized caches and returning the first failure. Without a setter call,
 /// uses the process-global namespace on Unix or the current executable on Windows.
-/// A client with any exported vtable also loads the library's shared handle allocator.
+/// It also loads what the client calls without being asked: the free functions
+/// for owned strings and paths, which their `Drop` calls, and, for a client with
+/// any exported vtable, the shared handle allocator. A dropped value then never
+/// looks a symbol up, and cannot fail to free.
 /// With `ffier-strong`, ignores the symbols and always succeeds.
 pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
     #[cfg(feature = "ffier-strong")]
@@ -313,7 +310,7 @@ pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
         __ffier_with_library(|lib| {
 "#,
     );
-    if let Some(name) = handle_allocator {
+    for name in always_loaded {
         let variant = symbol_to_variant(name);
         writeln!(out, "            Symbol::{variant}.__load(lib)?;").unwrap();
     }
@@ -325,7 +322,6 @@ pub fn require(symbols: &[Symbol]) -> Result<(), LoadError> {
             Ok(())
         })?
     }
-}
 }
 "#,
     );

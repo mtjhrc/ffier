@@ -9,15 +9,15 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable,
-    MetaMethod, MetaParamKind, MetaTraitImpl, MetaValueStruct, cfg_predicate_attr, peek_meta_field,
-    peek_meta_tag,
+    MetaError, MetaExportable, MetaFreeFunction, MetaImplementable, MetaMethod, MetaParamKind,
+    MetaTraitImpl, MetaValueStruct, cfg_predicate_attr, peek_meta_field, peek_meta_tag,
 };
 
 mod builtins;
 mod dispatch;
 mod errors;
 mod export;
+mod function;
 mod generate_bridge;
 mod params;
 mod returns;
@@ -26,8 +26,8 @@ mod signature;
 
 pub(super) use generate_bridge::generate_bridge;
 
-use builtins::generate_str_free;
-use dispatch::{ErrorInfo, ErrorMap, TraitMap, build_trait_map, generate_self_dispatch_bridge};
+use builtins::generate_owned_free;
+use dispatch::{ErrorInfo, ErrorMap, build_trait_map, generate_self_dispatch_bridge};
 use errors::{
     generate_error_bridge, generate_error_factory, generate_error_getters, generate_strerror_bridge,
 };
@@ -35,7 +35,8 @@ use export::{
     generate_exportable_bridge, generate_free_fn_bridge, generate_implementable_bridge,
     generate_trait_impl_bridge,
 };
-use schema::emit_json;
+use function::Bridge;
+use schema::{TypeChecks, emit_json};
 
 /// Wrap a multi-item token stream in `#[cfg(PRED)] const _: () = { ... };`
 /// so all items are gated as a unit. Returns `code` unchanged if `cfg_attr`
@@ -47,14 +48,8 @@ fn wrap_cfg(cfg_attr: Option<TokenStream2>, code: TokenStream2) -> TokenStream2 
     }
 }
 
-fn generate_one(
-    item: TokenStream2,
-    trait_map: &TraitMap,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    lib_crate: &TokenStream2,
-) -> TokenStream2 {
+fn generate_one(item: TokenStream2, bridge: &Bridge) -> TokenStream2 {
+    let lib_crate = bridge.lib_crate;
     let tag = peek_meta_tag(&item);
     match tag.as_str() {
         "exported_impl" => {
@@ -63,14 +58,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_exportable_bridge(
-                meta,
-                trait_map,
-                error_map,
-                handle_types,
-                value_types,
-                lib_crate,
-            );
+            let code = generate_exportable_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         "exported_error" => {
@@ -95,14 +83,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_trait_impl_bridge(
-                meta,
-                trait_map,
-                error_map,
-                handle_types,
-                value_types,
-                lib_crate,
-            );
+            let code = generate_trait_impl_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         "exported_enum" | "exported_bitflags" | "exported_value" => {
@@ -116,14 +97,7 @@ fn generate_one(
                 Err(e) => return e.to_compile_error(),
             };
             let cfg_attr = cfg_predicate_attr(meta.cfg_predicate.as_ref());
-            let code = generate_free_fn_bridge(
-                meta,
-                error_map,
-                handle_types,
-                value_types,
-                trait_map,
-                lib_crate,
-            );
+            let code = generate_free_fn_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
         _ => {
@@ -314,6 +288,97 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         }
     }
 
+    // A C implementation returns an associated type as a handle of its bound,
+    // and the library hands such a handle back as the bound's vtable wrapper.
+    for (trait_name, info) in &trait_map {
+        let Some(implementable) = &info.implementable else {
+            continue;
+        };
+        for associated in &implementable.associated_types {
+            let bound = associated.bound.to_string();
+            if !trait_map
+                .get(&bound)
+                .is_some_and(|b| b.implementable.is_some() && b.has_vtable())
+            {
+                let message = format!(
+                    "ffier: `{trait_name}::{}` is bound by `{bound}`, which must be an \
+                     exported trait with a vtable registered as `trait {bound}` in \
+                     library_definition!",
+                    associated.name,
+                );
+                return quote! { compile_error!(#message); };
+            }
+            // A value of the bound's wrapper lives as long as the callback that
+            // returned it. When the bound has a `'static` associated type, only its
+            // `'static` wrapper implements it, so this type must be `'static` too.
+            // Where either type is cfg-gated, the restriction applies only in builds
+            // that have both, and there the compiler reports the lifetime mismatch.
+            let bound_static_only = trait_map[&bound].implementable.as_ref().is_some_and(|b| {
+                b.associated_types
+                    .iter()
+                    .any(|a| a.requires_static && a.cfg_predicate.is_none())
+            });
+            if bound_static_only
+                && !associated.requires_static
+                && associated.cfg_predicate.is_none()
+            {
+                let message = format!(
+                    "ffier: `{trait_name}::{}` must be bounded by `{bound} + 'static`, \
+                     because `{bound}` has an associated type bounded by `'static`",
+                    associated.name,
+                );
+                return quote! { compile_error!(#message); };
+            }
+        }
+    }
+    for item in &trait_impls {
+        let meta: MetaTraitImpl = syn::parse2(item.clone()).expect("validated trait impl metadata");
+        // Generated clients rebuild an unexported trait from its impls, which
+        // cannot say which method types are the associated types.
+        if !meta.associated_types.is_empty()
+            && trait_map
+                .get(&meta.trait_name.to_string())
+                .is_none_or(|info| info.implementable.is_none())
+        {
+            let message = format!(
+                "ffier: `impl {} for {}` binds associated types, so `{}` must be exported \
+                 with #[ffier::export] and registered in library_definition!",
+                meta.trait_name, meta.struct_name, meta.trait_name,
+            );
+            return quote! { compile_error!(#message); };
+        }
+        let Some(implementable) = trait_map
+            .get(&meta.trait_name.to_string())
+            .and_then(|info| info.implementable.as_ref())
+        else {
+            continue;
+        };
+        for binding in &meta.associated_types {
+            let (name, ty) = (&binding.name, &binding.ty);
+            let Some(associated) = implementable
+                .associated_types
+                .iter()
+                .find(|a| a.name == *name)
+            else {
+                continue;
+            };
+            let bound = associated.bound.to_string();
+            let ty_name = crate::meta::type_last_name(crate::types::unwrap_invisible_group(ty))
+                .unwrap_or_default();
+            if !trait_map
+                .get(&bound)
+                .is_some_and(|b| b.has_concrete(&ty_name))
+            {
+                let message = format!(
+                    "ffier: `{} for {}` sets `{name}` to `{ty_name}`, which must be an \
+                     exported type with an exported `impl {bound} for {ty_name}`",
+                    meta.trait_name, meta.struct_name,
+                );
+                return quote! { compile_error!(#message); };
+            }
+        }
+    }
+
     // Build error map: error name → (type_tag, path)
     let error_map: ErrorMap = {
         let mut map = ErrorMap::new();
@@ -356,60 +421,131 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         .map(|meta| meta.name.to_string())
         .collect();
 
-    // Pass 1.5: Validate value-struct fields. Field types must already have a
-    // stable C representation: scalars, exported enums, exported bitflags, or
-    // other exported value structs. Anything else is a compile error, since the
-    // Rust definition is used as the C layout directly.
-    {
-        let value_names = &value_types;
-        let enum_names: HashSet<String> = enum_constants
-            .iter()
-            .filter_map(|item| syn::parse2::<MetaEnum>(item.clone()).ok())
-            .map(|meta| meta.name.to_string())
-            .collect();
-        let bitflags_names: HashSet<String> = bitflags_constants
-            .iter()
-            .filter_map(|item| syn::parse2::<MetaBitflags>(item.clone()).ok())
-            .map(|meta| meta.name.to_string())
-            .collect();
-        const FFI_SCALARS: &[&str] = &[
-            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize",
-            "bool",
-        ];
+    // All items share the prefix used for schema names and shared C functions.
+    let first_prefix = items
+        .first()
+        .map(|item| peek_meta_field(item, "prefix"))
+        .unwrap_or_default();
+    let type_checks = match TypeChecks::new(&items, &first_prefix, primitives_prefix.as_deref()) {
+        Ok(checks) => checks,
+        Err(error) => return error.to_compile_error(),
+    };
 
-        for item in &value_structs {
-            let meta: MetaValueStruct = match syn::parse2(item.clone()) {
-                Ok(meta) => meta,
-                Err(error) => return error.to_compile_error(),
-            };
-            for field in &meta.fields {
-                let ty: syn::Type = match syn::parse2(field.rust_type.clone()) {
-                    Ok(ty) => ty,
-                    Err(error) => return error.to_compile_error(),
-                };
-                let type_name = match &ty {
-                    syn::Type::Path(path) => path
-                        .path
-                        .segments
-                        .last()
-                        .map(|segment| segment.ident.to_string())
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                };
-                let supported = FFI_SCALARS.contains(&type_name.as_str())
-                    || enum_names.contains(&type_name)
-                    || bitflags_names.contains(&type_name)
-                    || value_names.contains(&type_name);
-                if !supported {
-                    let struct_name = meta.name.to_string();
-                    let field_name = field.name.to_string();
-                    let msg = format!(
-                        "ffier value struct `{struct_name}` field `{field_name}` has unsupported \
-                         type `{type_name}`; expected an FFI scalar or a registered enum, \
-                         bitflags, or value struct"
-                    );
-                    return quote! { compile_error!(#msg); };
+    // Borrowed handles cannot be returned. A method that always exists gets
+    // the syntactic error with the clearer message; every method also gets a
+    // type-level assertion, gated by its cfg, that no type alias can hide.
+    let mut type_assertions = Vec::new();
+    {
+        let local_token = crate::ffi_traits::token_of(&lib_crate);
+        let mut check = |owner: Option<&dyn std::fmt::Display>,
+                         owner_cfg: Option<&TokenStream2>,
+                         methods: &[MetaMethod]|
+         -> Option<TokenStream2> {
+            for m in methods {
+                if owner_cfg.is_none()
+                    && m.cfg.is_none()
+                    && let Some(error) =
+                        crate::return_shape::reject_borrowed_handle_return(owner, m, &handle_types)
+                {
+                    return Some(error);
                 }
+                let owner_cfg = cfg_predicate_attr(owner_cfg);
+                for assertion in [
+                    crate::return_shape::assert_no_borrowed_handle_return(
+                        owner,
+                        m,
+                        &handle_types,
+                        &value_types,
+                        &local_token,
+                    ),
+                    type_checks.method(m),
+                    crate::c_abi::assert_foreign_method(m, &local_token),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    type_assertions.push(quote! { #owner_cfg #assertion });
+                }
+            }
+            None
+        };
+        for item in &exportables {
+            let meta: MetaExportable =
+                syn::parse2(item.clone()).expect("validated export metadata");
+            if let Some(error) = check(
+                Some(&meta.struct_name),
+                meta.cfg_predicate.as_ref(),
+                &meta.methods,
+            ) {
+                return error;
+            }
+        }
+        for item in &implementables {
+            let meta: MetaImplementable =
+                syn::parse2(item.clone()).expect("validated trait metadata");
+            if let Some(error) = check(
+                Some(&meta.trait_name),
+                meta.cfg_predicate.as_ref(),
+                &meta.methods,
+            ) {
+                return error;
+            }
+        }
+        for item in &trait_impls {
+            let meta: MetaTraitImpl =
+                syn::parse2(item.clone()).expect("validated trait impl metadata");
+            if let Some(error) = check(
+                Some(&meta.struct_name),
+                meta.cfg_predicate.as_ref(),
+                &meta.methods,
+            ) {
+                return error;
+            }
+        }
+        for item in &free_fns {
+            let meta: MetaFreeFunction =
+                syn::parse2(item.clone()).expect("validated function metadata");
+            if let Some(error) = check(None, meta.cfg_predicate.as_ref(), &meta.methods) {
+                return error;
+            }
+        }
+    }
+
+    // A value-struct field is stored in the struct's own bytes, so it must be
+    // a value. A reference is a pointer, which the struct's layout would record
+    // as the pointee's bytes unless rejected here.
+    //
+    // What kind of value is a field is settled by the type system rather than by
+    // matching names: every field type must implement `FfiTransparent`, which the
+    // generated conversion impls assert against the field's actual type. A
+    // spelling check would be weaker (a shadowing `type RawFd = NonZeroI32` would
+    // pass) and redundant. Slice and array elements need no pass here for the
+    // same reason: their conversions require `FfiTransparent` too.
+    for item in &value_structs {
+        let meta: MetaValueStruct = match syn::parse2(item.clone()) {
+            Ok(meta) => meta,
+            Err(error) => return error.to_compile_error(),
+        };
+        for field in &meta.fields {
+            let ty = &field.rust_type;
+            // `[T; N]` is a value; its element must be one too.
+            let value_ty = match crate::types::array_parts(ty) {
+                Some((elem, _)) => elem,
+                None => ty,
+            };
+            if matches!(value_ty, syn::Type::Reference(_)) {
+                let struct_name = meta.name.to_string();
+                let field_name = field.name.to_string();
+                let msg = format!(
+                    "ffier value struct `{struct_name}` field `{field_name}` is a \
+                     reference; a field is stored inline, so it must be a value. \
+                     Use an owning type, or a borrow type such as `BorrowedFd`"
+                );
+                return quote! { compile_error!(#msg); };
+            }
+            if let Some(assertion) = type_checks.field(field) {
+                let cfg = cfg_predicate_attr(meta.cfg_predicate.as_ref());
+                type_assertions.push(quote! { #cfg #assertion });
             }
         }
     }
@@ -441,6 +577,9 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             let name = meta.name.to_string();
             if let Some(err) = check_tag(meta.type_tag, &name, &format!("{name} = N")) {
                 return err;
+            }
+            if let Some(assertion) = type_checks.error(&meta) {
+                type_assertions.push(assertion);
             }
         }
 
@@ -568,6 +707,13 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     };
 
     // Pass 2: Generate bridge code for each item in sorted order
+    let bridge = Bridge {
+        trait_map: &trait_map,
+        error_map: &error_map,
+        handle_types: &handle_types,
+        value_types: &value_types,
+        lib_crate: &lib_crate,
+    };
     let mut all_code = Vec::new();
 
     for item in errors
@@ -580,29 +726,8 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         .chain(value_structs.iter())
         .chain(free_fns.iter())
     {
-        all_code.push(generate_one(
-            item.clone(),
-            &trait_map,
-            &error_map,
-            &handle_types,
-            &value_types,
-            &lib_crate,
-        ));
+        all_code.push(generate_one(item.clone(), &bridge));
     }
-
-    // Extract prefix from any item for shared types (all items share the same prefix)
-    let first_prefix = errors
-        .iter()
-        .chain(exportables.iter())
-        .chain(implementables.iter())
-        .chain(trait_impls.iter())
-        .chain(enum_constants.iter())
-        .chain(bitflags_constants.iter())
-        .chain(value_structs.iter())
-        .chain(free_fns.iter())
-        .next()
-        .map(|item| peek_meta_field(item, "prefix"))
-        .unwrap_or_default();
 
     // Debug utility: exported function to inspect a handle's type tag and name.
     let debug_fn = {
@@ -670,16 +795,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     for (trait_name, info) in &trait_map {
         if let Some(impl_info) = &info.implementable {
             let cfg_attr = cfg_predicate_attr(impl_info.cfg_predicate.as_ref());
-            let code = generate_self_dispatch_bridge(
-                trait_name,
-                info,
-                &first_prefix,
-                &trait_map,
-                &error_map,
-                &handle_types,
-                &value_types,
-                &lib_crate,
-            );
+            let code = generate_self_dispatch_bridge(trait_name, info, &first_prefix, &bridge);
             all_code.push(wrap_cfg(cfg_attr, code));
         }
     }
@@ -691,8 +807,8 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     let error_getters = generate_error_getters(&first_prefix, &errors, &lib_crate);
     let error_factory = generate_error_factory(&first_prefix, &errors, &lib_crate);
 
-    // Generate str_free function for dropping owned strings (Box<str>)
-    let str_free_fn = generate_str_free(&first_prefix);
+    // Free functions for owned strings and paths (Box<str>, Box<Path>).
+    let str_free_fn = generate_owned_free(&first_prefix);
 
     // Emit JSON schema to the user-specified path.
     if let Err(error) = emit_json(
@@ -727,5 +843,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         #error_factory
 
         #str_free_fn
+
+        #(#type_assertions)*
     }
 }

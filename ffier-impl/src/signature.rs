@@ -7,10 +7,10 @@ use crate::alias::AliasContext;
 use crate::attrs::{extract_doc_comments, parse_ffier_param_attrs};
 use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::contracts::thread_safety_bound;
-use crate::meta::erase_lifetimes;
+use crate::meta::{ArrayAccess, erase_lifetimes};
 use crate::types::{
-    extract_result_types, is_handle_slice, is_self_return, is_str_slice, is_unit_type,
-    primitive_slice_elem, replace_self_type, type_ident_name,
+    extract_result_types, is_handle_slice, is_str_slice, is_unit_type, replace_self_type,
+    slice_elem, type_ident_name, unwrap_invisible_group,
 };
 
 /// A bridge/rust type pair. Used for params and return types.
@@ -22,6 +22,8 @@ struct TypePair {
     foreign_crate: Option<proc_macro2::TokenStream>,
     /// C typedef name for the foreign handle type (e.g. `"FlForeignConfig"`).
     foreign_c_name: Option<String>,
+    /// `Self::X`: the associated type's name and its bound trait.
+    associated: Option<(syn::Ident, syn::Ident)>,
 }
 
 impl TypePair {
@@ -38,7 +40,50 @@ impl TypePair {
             .foreign_c_name
             .as_ref()
             .map(|n| quote! { foreign_c_name = (#n), });
-        quote! { bridge_type = (#bt), rust_type = (#rt), #fc #fcn }
+        let associated = self
+            .associated
+            .as_ref()
+            .map(|(name, bound)| quote! { associated = (#name, #bound), });
+        quote! { bridge_type = (#bt), rust_type = (#rt), #fc #fcn #associated }
+    }
+}
+
+/// Validate a fixed-size array parameter and return its length.
+///
+/// The length must be a nonzero integer literal, since the C header spells it
+/// out. The element must be a value: C passes the elements inline, so neither
+/// a borrow per element nor a nested array has a C spelling.
+fn check_array_param(array: &syn::TypeArray) -> syn::Result<usize> {
+    let array_ty = Type::Array(array.clone());
+    if let Some(error) = crate::types::array_len_error(&array_ty) {
+        return Err(error);
+    }
+    // A borrow anywhere in the element (`&T`, `Option<&T>`) makes it a pointer,
+    // which the array's own access cannot express.
+    struct FindReference(bool);
+    impl VisitMut for FindReference {
+        fn visit_type_reference_mut(&mut self, _: &mut syn::TypeReference) {
+            self.0 = true;
+        }
+    }
+    let mut find = FindReference(false);
+    find.visit_type_mut(&mut array.elem.as_ref().clone());
+    if find.0 {
+        return Err(syn::Error::new_spanned(
+            &array.elem,
+            "ffier: a fixed-size array of references is not supported; the elements \
+             must be values, because C passes them inline",
+        ));
+    }
+    match unwrap_invisible_group(&array.elem) {
+        Type::Array(_) | Type::Slice(_) => Err(syn::Error::new_spanned(
+            &array.elem,
+            "ffier does not support nested fixed-size arrays; use a value struct for \
+             the inner array",
+        )),
+        _ => Ok(crate::types::array_parts(&array_ty)
+            .expect("length validated above")
+            .1),
     }
 }
 
@@ -69,9 +114,17 @@ enum ParamKind {
     Regular,
     /// `&[&str]` — slice of string references, expands to two C params.
     StrSlice,
-    /// `&[T]` where T is a primitive type (u32, i64, bool, etc.) —
-    /// expands to two C params (pointer to element array + length).
-    PrimitiveSlice,
+    /// `&[T]` where T crosses the ABI by value (a primitive, value struct,
+    /// enum, or bitflags) — expands to two C params (pointer to element array
+    /// plus length).
+    ValueSlice,
+    /// `[T; N]`, `&[T; N]` or `&mut [T; N]` — a fixed-size array. One C
+    /// param, a pointer to exactly `N` elements.
+    FixedArray {
+        access: ArrayAccess,
+        len: usize,
+        ref_lifetime: Option<syn::Ident>,
+    },
     /// `impl Trait` parameter — generator resolves dispatch types from trait map.
     ImplTrait {
         trait_name: String,
@@ -94,17 +147,24 @@ enum ReturnKind {
     /// Returns only on error: `Result<Never, E>`.
     ResultNeverOk {
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: proc_macro2::TokenStream,
     },
     Value(TypePair),
     Result {
         ok: Option<TypePair>,
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: proc_macro2::TokenStream,
     },
 }
 
 fn never_return(ty: &Type, ctx: &mut AliasContext) -> Option<ReturnKind> {
+    // A `macro_rules!` capture of the return or of its success type arrives
+    // wrapped in an invisible group.
+    let ty = unwrap_invisible_group(ty);
     let result = extract_result_types(ty);
-    let success = result.as_ref().map_or(ty, |(ok, _)| ok);
+    let success = unwrap_invisible_group(result.as_ref().map_or(ty, |(ok, _)| ok));
     match success {
         Type::Never(_) => {}
         Type::Path(path)
@@ -121,6 +181,7 @@ fn never_return(ty: &Type, ctx: &mut AliasContext) -> Option<ReturnKind> {
     Some(match result {
         Some((_, err)) => ReturnKind::ResultNeverOk {
             err_ident: type_ident_name(&err),
+            err_type: ctx.bridge_tokens(&err),
         },
         None => ReturnKind::Never,
     })
@@ -144,8 +205,8 @@ pub(crate) struct MethodInfo {
     // --- exported-impl-specific (defaults for trait methods) ---
     /// FFI function name suffix (e.g. `"widget_new"`). Empty for trait methods.
     pub(crate) ffi_name: String,
-    /// The method returns `Self` on a receiver, replacing it.
-    replaces_self: bool,
+    /// The Rust binding returns its receiver or the owned replacement.
+    returns_self: bool,
     /// Method-level lifetime params.
     method_lifetimes: Vec<syn::Ident>,
     doc_lines: Vec<String>,
@@ -271,6 +332,53 @@ pub(crate) fn sized_self_where(sig: &syn::Signature) -> bool {
     })
 }
 
+/// Validate the return type of an annotated method whose success value is
+/// omitted from the C ABI. An owned value replaces the consumed receiver.
+/// A borrowed value is discarded by the bridge.
+fn validate_receiver_return(
+    sig: &syn::Signature,
+    name: &str,
+    receiver: Receiver,
+    self_ty: &Type,
+) -> syn::Result<()> {
+    let expected = match receiver {
+        Receiver::Ref => "&Self",
+        Receiver::Mut => "&mut Self",
+        Receiver::Value => "Self",
+        Receiver::None => {
+            return Err(syn::Error::new_spanned(
+                &sig.ident,
+                format!("#[ffier(returns_self)] on `{name}` needs a receiver"),
+            ));
+        }
+    };
+    let matches_receiver = match &sig.output {
+        ReturnType::Default => false,
+        ReturnType::Type(_, ty) => {
+            let ty = replace_self_type(ty, self_ty);
+            let ok = extract_result_types(&ty).map_or(ty, |(ok, _)| ok);
+            match (receiver, ok) {
+                (Receiver::Value, ok) => ok == *self_ty,
+                (Receiver::Ref | Receiver::Mut, Type::Reference(reference)) => {
+                    reference.mutability.is_some() == (receiver == Receiver::Mut)
+                        && reference.elem.as_ref() == self_ty
+                }
+                _ => false,
+            }
+        }
+    };
+    if !matches_receiver {
+        return Err(syn::Error::new_spanned(
+            &sig.ident,
+            format!(
+                "#[ffier(returns_self)] on `{name}` needs the return type \
+                 `{expected}` (or `Result<{expected}, E>`), matching its receiver"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a single method signature into a unified `MethodInfo`.
 ///
 /// - `attrs`: method-level attributes (for doc comments and `#[ffier(dispatch = ...)]` on params)
@@ -279,6 +387,7 @@ pub(crate) fn sized_self_where(sig: &syn::Signature) -> bool {
 ///   for trait definitions and trait impls.
 /// - `has_default`: whether this method has a default impl body (trait methods only)
 /// - `raw_handle`: whether this is a raw-handle method
+/// - `returns_self`: the method carries `#[ffier(returns_self)]`
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_method_sig(
     sig: &syn::Signature,
@@ -289,6 +398,7 @@ pub(crate) fn parse_method_sig(
     raw_handle: bool,
     foreign_return: Option<&syn::Path>,
     foreign_return_c_name: Option<&str>,
+    returns_self: bool,
 ) -> syn::Result<Option<MethodInfo>> {
     ctx.current_cfg = combine_cfg_predicates(&extract_cfg_predicates(attrs)?);
     let name = sig.ident.unraw().to_string();
@@ -298,6 +408,48 @@ pub(crate) fn parse_method_sig(
             format!(
                 "exported function or method name `{name}` starts with `_`, which is reserved for generated code"
             ),
+        ));
+    }
+
+    // An `unsafe fn`'s contract cannot be expressed by the generated C or Rust
+    // API, which would call it from safe code. A raw-handle method is the
+    // exception: it receives a raw pointer, so it must be `unsafe`, and only the
+    // bridge calls it, with a handle it has checked.
+    match (sig.unsafety.is_some(), raw_handle) {
+        (true, false) => {
+            return Err(syn::Error::new_spanned(
+                sig.unsafety,
+                format!(
+                    "ffier cannot export `unsafe fn {name}`: the generated C and Rust APIs \
+                     cannot carry its safety contract"
+                ),
+            ));
+        }
+        (false, true) => {
+            return Err(syn::Error::new_spanned(
+                &sig.ident,
+                format!(
+                    "raw_handle method `{name}` must be an `unsafe fn`: it receives a raw \
+                     handle pointer"
+                ),
+            ));
+        }
+        _ => {}
+    }
+
+    if returns_self && self_ty.is_none() {
+        return Err(syn::Error::new_spanned(
+            &sig.ident,
+            format!(
+                "#[ffier(returns_self)] on `{name}` is only supported on methods \
+                 of an exported inherent impl"
+            ),
+        ));
+    }
+    if returns_self && foreign_return.is_some() {
+        return Err(syn::Error::new_spanned(
+            &sig.ident,
+            "#[ffier(returns_self)] cannot be combined with foreign_return",
         ));
     }
 
@@ -338,6 +490,18 @@ pub(crate) fn parse_method_sig(
             _ => return Ok(None),                     // trait method without receiver — skip
         }
     };
+
+    // A trait method (no `Self` type here) is dispatched through a handle the
+    // bridge only borrows, so it cannot hand the implementor over by value.
+    if self_ty.is_none() && receiver == Receiver::Value {
+        return Err(syn::Error::new_spanned(
+            &sig.ident,
+            format!(
+                "ffier: exported trait method `{name}` cannot take `self` by value; \
+                 take `&self` or `&mut self`, or mark it #[ffier(skip)]"
+            ),
+        ));
+    }
 
     // Skip receiver or raw_handle's first param (the handle pointer)
     let skip_n = if receiver != Receiver::None || raw_handle {
@@ -407,6 +571,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { *mut core::ffi::c_void },
                         foreign_crate: None,
                         foreign_c_name: None,
+                        associated: None,
                     }),
                 });
             }
@@ -425,11 +590,74 @@ pub(crate) fn parse_method_sig(
                 None => (*pt.ty).clone(),
             };
 
-            if is_handle_slice(&param_ty_bridge) {
+            // `&[&T]` is a slice of borrowed handles. A borrow per element
+            // cannot be represented: C would receive an array of pointers whose
+            // pointees it cannot own. `&[&str]` is handled above as a string
+            // slice.
+            //
+            // `&[T]` of a named type is different: it is either a value-struct
+            // slice or a handle slice, which syntax cannot tell apart. Both
+            // reach the `slice_elem` branch below, and the bridge resolves the
+            // element against the type registry, where a handle is rejected and
+            // a value struct is accepted.
+            if crate::types::is_borrowed_handle_slice(&param_ty_bridge) {
                 return Err(handle_slice_error(&pt.ty));
             }
 
-            if (is_str_slice(&param_ty_bridge) || primitive_slice_elem(&param_ty_bridge).is_some())
+            // `[T; N]`, borrowed or owned. Either way it is one C parameter, the
+            // element pointer that the C declaration `T a[N]` decays to. A
+            // borrowed array is reinterpreted in place; an owned one is
+            // converted element by element, so its elements move.
+            let array_param = match unwrap_invisible_group(&param_ty_rust) {
+                Type::Reference(reference) => match unwrap_invisible_group(&reference.elem) {
+                    Type::Array(array) => {
+                        let access = if reference.mutability.is_some() {
+                            ArrayAccess::Mut
+                        } else {
+                            ArrayAccess::Shared
+                        };
+                        // An elided or `'_` lifetime stays `None`: the client
+                        // elides it too, so the two agree.
+                        let ref_lifetime = reference
+                            .lifetime
+                            .as_ref()
+                            .filter(|lt| lt.ident != "_")
+                            .map(|lt| lt.ident.clone());
+                        Some((array, access, ref_lifetime))
+                    }
+                    _ => None,
+                },
+                Type::Array(array) => Some((array, ArrayAccess::Owned, None)),
+                _ => None,
+            };
+            if let Some((array, access, ref_lifetime)) = array_param {
+                let len = check_array_param(array)?;
+                if param_attrs.foreign_crate.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &pt.pat,
+                        "#[ffier(foreign = ...)] does not apply to array parameters; \
+                         handles cannot be array elements",
+                    ));
+                }
+                let elem = unwrap_invisible_group(&array.elem);
+                return Ok(ParamInfo {
+                    name: pi.ident.clone(),
+                    kind: ParamKind::FixedArray {
+                        access,
+                        len,
+                        ref_lifetime,
+                    },
+                    types: Some(TypePair {
+                        bridge: ctx.bridge_tokens(elem),
+                        rust: quote! { #elem },
+                        foreign_crate: None,
+                        foreign_c_name: None,
+                        associated: None,
+                    }),
+                });
+            }
+
+            if (is_str_slice(&param_ty_bridge) || slice_elem(&param_ty_bridge).is_some())
                 && let Type::Reference(reference) = &param_ty_rust
                 && let Some(lifetime) = reference
                     .lifetime
@@ -457,7 +685,7 @@ pub(crate) fn parse_method_sig(
                 });
             }
 
-            if let Some(elem_ty) = primitive_slice_elem(&param_ty_bridge) {
+            if let Some(elem_ty) = slice_elem(&param_ty_bridge) {
                 let elem_bridge = ctx.bridge_tokens(elem_ty);
                 let elem_rust = match self_ty {
                     Some(sty) => {
@@ -470,12 +698,13 @@ pub(crate) fn parse_method_sig(
                 };
                 return Ok(ParamInfo {
                     name: pi.ident.clone(),
-                    kind: ParamKind::PrimitiveSlice,
+                    kind: ParamKind::ValueSlice,
                     types: Some(TypePair {
                         bridge: elem_bridge,
                         rust: elem_rust,
                         foreign_crate: foreign_crate_tokens.clone(),
                         foreign_c_name: param_attrs.foreign_c_name.clone(),
+                        associated: None,
                     }),
                 });
             }
@@ -489,6 +718,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #param_ty_rust },
                     foreign_crate: foreign_crate_tokens,
                     foreign_c_name: param_attrs.foreign_c_name,
+                    associated: None,
                 }),
             })
         })
@@ -499,21 +729,11 @@ pub(crate) fn parse_method_sig(
     let foreign_return_tokens = foreign_return.map(|p| quote! { #p });
     let foreign_ret_c_name = foreign_return_c_name.map(|s| s.to_string());
 
-    // A returned Self replaces the receiver (only for exported impls, requires a receiver)
-    let has_receiver = receiver != Receiver::None;
-    let replaces_self = if let (Some(sty_static), true) = (&self_ty_static, has_receiver) {
-        match &sig.output {
-            ReturnType::Default => false,
-            ReturnType::Type(_, ty) => {
-                let ty = &replace_self_type(ty, sty_static);
-                is_self_return(ty, sty_static)
-                    || extract_result_types(ty)
-                        .is_some_and(|(ok, _)| is_self_return(&ok, sty_static))
-            }
-        }
-    } else {
-        false
-    };
+    // Match the full owner type before erasing lifetimes. An owned
+    // replacement cannot change the lifetime carried by the client handle.
+    if returns_self && let Some(self_ty) = self_ty {
+        validate_receiver_return(sig, &name, receiver, self_ty)?;
+    }
 
     let ret = match &sig.output {
         ReturnType::Default => ReturnKind::Void,
@@ -529,22 +749,29 @@ pub(crate) fn parse_method_sig(
                 None => (**ty).clone(),
             };
 
+            // C cannot return an array, and Rust lowers a bare array as an
+            // aggregate, so there is no shared spelling. Wrapping the array in a
+            // value struct is the supported way to return one.
+            if let Some((_, _)) = crate::types::array_parts(&ty_rust) {
+                return Err(syn::Error::new_spanned(
+                    ty,
+                    "ffier: a fixed-size array cannot be returned; C cannot return an \
+                     array. Return a value struct with the array as a field instead",
+                ));
+            }
+
             if let Some(never) = never_return(ty, ctx) {
                 never
-            } else if replaces_self && extract_result_types(&ty_bridge).is_none() {
-                // A returned Self replacing the receiver → void in C
+            } else if returns_self && extract_result_types(&ty_bridge).is_none() {
+                // Only owned replacement writes a value back through the handle slot.
                 ReturnKind::Void
             } else if is_handle_slice(&ty_bridge) {
                 return Err(handle_slice_error(ty));
             } else if let Some((ok_bridge, err)) = extract_result_types(&ty_bridge) {
                 let err_ident = type_ident_name(&err);
+                let err_type = ctx.bridge_tokens(&err);
                 let ok_rust = extract_result_types(&ty_rust).map(|(ok, _)| ok);
-                let ok_pair = if is_unit_type(&ok_bridge)
-                    || (replaces_self
-                        && self_ty_static
-                            .as_ref()
-                            .is_some_and(|sty| is_self_return(&ok_bridge, sty)))
-                {
+                let ok_pair = if is_unit_type(&ok_bridge) || returns_self {
                     None
                 } else if raw_handle {
                     let erased = erase_lifetimes(&ok_bridge);
@@ -554,6 +781,7 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { #rust },
                         foreign_crate: foreign_return_tokens.clone(),
                         foreign_c_name: foreign_ret_c_name.clone(),
+                        associated: None,
                     })
                 } else {
                     let bridge = ctx.bridge_tokens(&ok_bridge);
@@ -563,11 +791,13 @@ pub(crate) fn parse_method_sig(
                         rust: quote! { #rust },
                         foreign_crate: foreign_return_tokens.clone(),
                         foreign_c_name: foreign_ret_c_name.clone(),
+                        associated: ctx.associated(&ok_bridge),
                     })
                 };
                 ReturnKind::Result {
                     ok: ok_pair,
                     err_ident,
+                    err_type,
                 }
             } else if raw_handle {
                 let erased = erase_lifetimes(&ty_bridge);
@@ -576,6 +806,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #ty_rust },
                     foreign_crate: foreign_return_tokens.clone(),
                     foreign_c_name: foreign_ret_c_name.clone(),
+                    associated: None,
                 })
             } else {
                 let bridge = ctx.bridge_tokens(&ty_bridge);
@@ -584,6 +815,7 @@ pub(crate) fn parse_method_sig(
                     rust: quote! { #ty_rust },
                     foreign_crate: foreign_return_tokens,
                     foreign_c_name: foreign_ret_c_name,
+                    associated: ctx.associated(&ty_bridge),
                 })
             }
         }
@@ -652,7 +884,7 @@ pub(crate) fn parse_method_sig(
         params,
         ret,
         ffi_name: String::new(),
-        replaces_self,
+        returns_self,
         method_lifetimes: sig
             .generics
             .lifetimes()
@@ -672,7 +904,7 @@ pub(crate) fn parse_method_sig(
 pub(crate) enum MethodMetaKind {
     /// Trait definition method — carries index/has_default/raw_handle.
     Definition,
-    /// Concrete method (exported struct impl or trait impl) — carries ffi_name/replaces_self.
+    /// Concrete method (exported struct impl or trait impl) — carries ffi_name/returns_self.
     Impl,
 }
 
@@ -710,7 +942,19 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
         let kind_tokens = match &p.kind {
             ParamKind::Regular => quote! { regular },
             ParamKind::StrSlice => quote! { str_slice },
-            ParamKind::PrimitiveSlice => quote! { primitive_slice },
+            ParamKind::ValueSlice => quote! { value_slice },
+            ParamKind::FixedArray {
+                access,
+                len,
+                ref_lifetime,
+            } => {
+                let access = access.meta_ident();
+                let lt: Vec<_> = ref_lifetime.iter().collect();
+                quote! {
+                    fixed_array, access = #access, len = #len,
+                    ref_lifetime = [#(#lt),*]
+                }
+            }
             ParamKind::ImplTrait { trait_name, dispatch, ref_kind, trait_lifetime_args, lifetime_bounds, ref_lifetime } => {
                 let dispatch_ident = format_ident!("{dispatch}");
                 let ref_kind_ident = match ref_kind.as_str() {
@@ -738,14 +982,21 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
     let ret_tokens = match &m.ret {
         ReturnKind::Void => quote! { void },
         ReturnKind::Never => quote! { never },
-        ReturnKind::ResultNeverOk { err_ident } => {
-            quote! { result_never_ok(err_ident = #err_ident,) }
+        ReturnKind::ResultNeverOk {
+            err_ident,
+            err_type,
+        } => {
+            quote! { result_never_ok(err_ident = #err_ident, err_type = (#err_type),) }
         }
         ReturnKind::Value(tp) => {
             let fields = tp.meta_tokens();
             quote! { value(#fields) }
         }
-        ReturnKind::Result { ok, err_ident } => {
+        ReturnKind::Result {
+            ok,
+            err_ident,
+            err_type,
+        } => {
             let ok_tokens = match ok {
                 None => quote! { ok = void },
                 Some(tp) => {
@@ -753,7 +1004,7 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
                     quote! { ok = some(#fields) }
                 }
             };
-            quote! { result(#ok_tokens, err_ident = #err_ident,) }
+            quote! { result(#ok_tokens, err_ident = #err_ident, err_type = (#err_type),) }
         }
     };
 
@@ -776,11 +1027,11 @@ fn emit_one_method_meta(m: &MethodInfo, ctx: MethodMetaKind) -> proc_macro2::Tok
         }
         MethodMetaKind::Impl => {
             let ffi_name = &m.ffi_name;
-            let replaces_self = m.replaces_self;
+            let returns_self = m.returns_self;
             quote! {
                 method_kind = r#impl,
                 ffi_name = #ffi_name,
-                replaces_self = #replaces_self,
+                returns_self = #returns_self,
             }
         }
     };
@@ -820,6 +1071,7 @@ mod tests {
             false,
             None,
             None,
+            false,
         )
     }
 

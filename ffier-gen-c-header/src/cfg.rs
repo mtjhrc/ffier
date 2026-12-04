@@ -193,7 +193,7 @@ fn contradict(a: &Cfg, b: &Cfg) -> bool {
     }
 }
 
-pub fn validate_library(lib: &Library) -> Result<(), String> {
+pub fn validate_library(lib: &Library, guard: &str) -> Result<(), String> {
     fn predicate(
         cfg: &Cfg,
         prefix: &str,
@@ -258,6 +258,41 @@ pub fn validate_library(lib: &Library) -> Result<(), String> {
     let mut guards = HashMap::new();
     for cfg in predicates {
         predicate(cfg, &lib.prefix, &mut guards)?;
+    }
+    // Guards test `{PREFIX}_CFG_*` macros, which consumers define, so the
+    // header defines none of them itself: no constant, no macro of the
+    // primitives prefix (`{PRIMITIVES}_STR` and the like) and not its guard.
+    let reserved = format!("{}_CFG_", lib.prefix.to_ascii_uppercase());
+    let header_macros = [
+        format!("{}_", lib.primitives_prefix().to_ascii_uppercase()),
+        guard.to_string(),
+    ];
+    let constants = (header_macros.iter())
+        .chain(
+            lib.enum_constants
+                .iter()
+                .flat_map(|en| &en.variants)
+                .map(|v| &v.c_name),
+        )
+        .chain(
+            lib.bitflags_constants
+                .iter()
+                .flat_map(|en| &en.variants)
+                .map(|v| &v.c_name),
+        )
+        .chain(
+            lib.errors
+                .iter()
+                .flat_map(|err| err.variants.iter().map(|v| &v.c_name)),
+        )
+        .chain(lib.traits.iter().map(|tr| &tr.type_tag_constant));
+    for name in constants {
+        if name.starts_with(&reserved) {
+            return Err(format!(
+                "`{name}` is in the `{reserved}*` macro namespace of the header's cfg guards; \
+                 rename the constant, primitives prefix or header guard it comes from"
+            ));
+        }
     }
     Ok(())
 }
@@ -372,13 +407,78 @@ pub fn expression(assumptions: &Assumptions, cfg: &Cfg) -> String {
     }
 }
 
+/// The header being written. Guards are written lazily: an `#if` just before
+/// the first line inside it, an `#endif` just before the first line outside
+/// it. So a guarded block that writes nothing leaves no trace, consecutive
+/// blocks under the same condition share one `#if`, and blank lines, held back
+/// until the next line, fall outside the guards and collapse into one.
+#[derive(Default)]
+pub struct Header {
+    text: String,
+    /// Conditions of the enclosing [`block`]s, outermost first.
+    entered: Vec<String>,
+    /// Conditions whose `#if` is written and whose `#endif` is not.
+    written: Vec<String>,
+    /// A blank line is due before the next line.
+    blank: bool,
+    /// The text ends inside a line.
+    mid_line: bool,
+}
+
+impl Header {
+    pub fn push_str(&mut self, s: &str) {
+        for piece in s.split_inclusive('\n') {
+            if !self.mid_line {
+                if piece.trim().is_empty() {
+                    self.blank = !self.text.is_empty();
+                    continue;
+                }
+                self.sync_guards();
+            }
+            self.text.push_str(piece);
+            self.mid_line = !piece.ends_with('\n');
+        }
+    }
+
+    pub fn push(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Before a line: close the written guards it is outside of, write the
+    /// blank line due, and open the guards it is inside of.
+    fn sync_guards(&mut self) {
+        let kept = (self.written.iter())
+            .zip(&self.entered)
+            .take_while(|(written, entered)| written == entered)
+            .count();
+        for _ in kept..self.written.len() {
+            self.text.push_str("#endif\n");
+        }
+        if std::mem::take(&mut self.blank) {
+            self.text.push('\n');
+        }
+        for cond in &self.entered[kept..] {
+            self.text.push_str(&format!("#if {cond}\n"));
+        }
+        self.written.clone_from(&self.entered);
+    }
+
+    pub fn finish(self) -> String {
+        assert!(
+            self.written.is_empty(),
+            "ffier: a header ends inside a guard"
+        );
+        self.text
+    }
+}
+
 /// Emit constant-true bodies directly, omit constant-false bodies, and guard
 /// bodies whose predicates remain unresolved.
 pub fn block(
-    out: &mut String,
+    out: &mut Header,
     assumptions: &Assumptions,
     cfg: Option<&Cfg>,
-    body: impl FnOnce(&mut String),
+    body: impl FnOnce(&mut Header),
 ) {
     let Some(cfg) = cfg else {
         return body(out);
@@ -387,9 +487,9 @@ pub fn block(
         Some(true) => body(out),
         Some(false) => {}
         None => {
-            out.push_str(&format!("#if {}\n", expression(assumptions, cfg)));
+            out.entered.push(expression(assumptions, cfg));
             body(out);
-            out.push_str("#endif\n");
+            out.entered.pop();
         }
     }
 }
@@ -397,6 +497,51 @@ pub fn block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guards_are_written_only_around_lines_and_shared_by_neighbours() {
+        let assumptions = Assumptions::new("ft", &Options::default()).unwrap();
+        let windows = Some(&Cfg::Windows);
+        let x86_64 = Cfg::TargetArch("x86_64".into());
+        let x86_64 = Some(&x86_64);
+        let mut out = Header::default();
+        out.push_str("#define X 1\n");
+        block(&mut out, &assumptions, windows, |out| {
+            out.push_str("\n/* Section */\n\na;\n\n");
+        });
+        block(&mut out, &assumptions, windows, |out| {
+            out.push_str("b;\n\n");
+            block(out, &assumptions, x86_64, |_| {});
+        });
+        block(&mut out, &assumptions, x86_64, |_| {});
+        for line in ["c;\n", "d;\n"] {
+            block(&mut out, &assumptions, windows, |out| {
+                block(out, &assumptions, x86_64, |out| out.push_str(line));
+            });
+        }
+        out.push_str("\n\n#define Y 2\n\n");
+        assert_eq!(
+            out.finish(),
+            "\
+#define X 1
+
+#if defined(_WIN32)
+/* Section */
+
+a;
+
+b;
+
+#if (defined(__x86_64__) || defined(_M_X64))
+c;
+d;
+#endif
+#endif
+
+#define Y 2
+"
+        );
+    }
 
     #[test]
     fn platform_guards_distinguish_exact_os_values() {

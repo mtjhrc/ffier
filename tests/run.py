@@ -84,13 +84,26 @@ def syntax(source):
     msvc_environment()
     if WINDOWS:
         run('cl', '/nologo', '/std:c11', '/W4', '/WX', '/TC', '/Zs', '/I' + str(TARGET), source)
+        run('cl', '/nologo', '/std:c++17', '/W4', '/WX', '/TP', '/Zs', '/I' + str(TARGET), source)
     else:
         run('cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', TARGET, '-x', 'c', '-fsyntax-only', source)
+        run('c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I', TARGET, '-x', 'c++', '-fsyntax-only', source)
 
 
 def check_header():
     header()
     syntax(TARGET / 'ffier_test.h')
+    # Every library's schema yields a header, including one without fallible
+    # functions or callbacks.
+    cargo('build', '-p', 'ffier-test-submodule-cdylib', '-p', 'ffier-test-private-import-cdylib')
+    schemas = [('ffier-fl.json', 'FFIER_FL_H'), ('ffier-subtest.json', 'FFIER_SUBTEST_H')]
+    if not WINDOWS:
+        # The private-import test library passes fds, so it builds on Unix only.
+        schemas.append(('ffier-private-import.json', 'FFIER_PRIVATE_IMPORT_H'))
+    for schema, guard in schemas:
+        output = schema.replace('.json', '.h')
+        header(schema, output, guard, '--fn-typedefs')
+        syntax(TARGET / output)
 
 
 def c():
@@ -120,7 +133,8 @@ def c():
                           'wrong-error-type', 'other-tag-code-only', 'unknown-code-only',
                           'null-handle-without-error', 'success-with-error', 'borrow-wrong-type',
                           'borrow-mut-wrong-type', 'trait-impl-wrong-receiver', 'null-receiver',
-                          'null-borrow']
+                          'null-borrow', 'error-result-wrong-type', 'foreign-mut-replaced',
+                          'associated-library-handle']
         for case in contract_cases:
             result = subprocess.run([str(exe), '--abort-case', case], cwd=ROOT,
                                     env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -184,7 +198,11 @@ def platform_cfg():
     assert {(m['name'], m['trait_definition']['index']) for m in source['methods']} == {
         ('ready', 0), ('ready_is_valid', 1),
     }
+    assert schema['type_registry']['RawHandle']['kind'] == {'primitive': {'c_type': 'HANDLE'}}
     header(str(schema_path), 'platform.h', 'FFIER_PLATFORM_H', '--fn-typedefs')
+    platform_header = (TARGET / 'platform.h').read_text()
+    assert '#include <windows.h>' in platform_header
+    assert 'void * ' not in platform_header and 'void *)' not in platform_header
     syntax(TARGET / 'platform.h')
 
 

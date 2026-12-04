@@ -1,6 +1,6 @@
 //! Shared C ABI parameters, return types, and out-parameters.
 
-use ffier_schema::{AbiOutParam, AbiReturn, Library, Param, ParamType, Return, TypeRef};
+use ffier_schema::{AbiOutParam, AbiReturn, Library, Param, ParamType, Return};
 
 use crate::ffi_traits::TypeRefExt;
 
@@ -43,16 +43,8 @@ pub(crate) fn push_return_and_out_params(
         AbiReturn::Value(tr) => format!(" -> {}", tr.c_repr_static(lib)),
         AbiReturn::Bool => " -> bool".to_string(),
         AbiReturn::Handle(_) => " -> *mut core::ffi::c_void".to_string(),
-        AbiReturn::FfierResult => " -> ffier::FfierResult".to_string(),
+        AbiReturn::FfierResult => " -> ::ffier_rt::FfierResult".to_string(),
     }
-}
-
-/// Rust type rendering for an optional-value out-param.
-///
-/// The schema marks the ok type `optional` so generated wrapper signatures can
-/// say `Option<T>`, but the C out-param is a bare `T`.
-pub(crate) fn optional_value_out_type(tr: &TypeRef) -> String {
-    tr.without_optional().to_rust_type_static()
 }
 
 /// Append the extern params for a list of schema params. A slice expands to
@@ -72,6 +64,19 @@ pub(crate) fn push_extern_params(
                 };
                 out.push(names.render(&ptr.name, format!("*const {}", element.c_repr_static(lib))));
                 out.push(names.render(&len.name, "usize".to_string()));
+            }
+            // One parameter: the element pointer the C array declarator decays
+            // to.
+            ParamType::FixedArray { element } => {
+                let ptr = if element.ref_kind == ffier_schema::RefKind::Mut {
+                    "*mut"
+                } else {
+                    "*const"
+                };
+                out.push(names.render(
+                    &p.name,
+                    format!("{ptr} {}", element.array_element().c_repr_static(lib)),
+                ));
             }
             ParamType::ImplTrait { .. } => {
                 out.push(names.render(&p.name, "*mut core::ffi::c_void".to_string()));

@@ -1,26 +1,28 @@
 //! Trait dispatch lookup, concrete parameter dispatch, and self dispatch bridges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaImplementable, MetaMethod, MetaReceiver, MetaTraitImpl, camel_to_snake, cfg_predicate_attr,
+    MetaAssociatedType, MetaImplementable, MetaMethod, MetaReceiver, MetaTraitImpl, camel_to_snake,
+    cfg_predicate_attr,
 };
 
-use super::params::{ImplTraitParam, borrow_from_handle, convert_params};
-use super::returns::wrap_return;
-use super::signature::c_signature_for_method;
+use crate::c_abi::CParam;
+
+use super::function::Bridge;
+use super::params::{ImplTraitParam, borrow_from_handle};
 
 /// Maps trait names to their concrete dispatch variants.
-pub(super) type TraitMap = HashMap<String, TraitDispatchInfo>;
+pub(super) type TraitMap = BTreeMap<String, TraitDispatchInfo>;
 
 /// Maps error type names to their metadata (type tag, path, variants).
 ///
 /// Used by bridge generation to emit `ffier_result(type_tag, code)`
 /// with the correct type tag for `Result<T, E>` returns.
-pub(super) type ErrorMap = HashMap<String, ErrorInfo>;
+pub(super) type ErrorMap = BTreeMap<String, ErrorInfo>;
 
 pub(super) struct ErrorInfo {
     pub(super) type_tag: u32,
@@ -56,6 +58,23 @@ pub(super) struct ImplementableInfo {
     own_method_count: usize,
     /// `#[cfg(...)]` predicate for the entire trait. `None` = unconditional.
     pub(super) cfg_predicate: Option<TokenStream2>,
+    pub(super) associated_types: Vec<MetaAssociatedType>,
+}
+
+impl TraitDispatchInfo {
+    /// Whether a C implementation of the trait exists.
+    pub(super) fn has_vtable(&self) -> bool {
+        self.variants
+            .iter()
+            .any(|variant| variant.kind == TraitVariantKind::Wrapper)
+    }
+
+    /// Whether `name` is a library type implementing the trait.
+    pub(super) fn has_concrete(&self, name: &str) -> bool {
+        self.variants
+            .iter()
+            .any(|variant| variant.kind == TraitVariantKind::Concrete && variant.name == name)
+    }
 }
 
 /// Build the trait-to-impls map from parsed `@implementable` and `@trait_impl` metadata.
@@ -116,6 +135,7 @@ pub(super) fn build_trait_map(
                 methods,
                 own_method_count,
                 cfg_predicate: meta.cfg_predicate,
+                associated_types: meta.associated_types,
             });
         }
     }
@@ -191,17 +211,13 @@ pub(super) fn wrap_concrete_dispatch(
 /// int32_t ft_fruit_value(void* handle);
 /// void ft_fruit_destroy(void* handle);
 /// ```
-#[allow(clippy::too_many_arguments)]
 pub(super) fn generate_self_dispatch_bridge(
     trait_name: &str,
     info: &TraitDispatchInfo,
     prefix: &str,
-    trait_map: &TraitMap,
-    error_map: &ErrorMap,
-    handle_types: &HashSet<String>,
-    value_types: &HashSet<String>,
-    lib_crate: &TokenStream2,
+    bridge: &Bridge,
 ) -> TokenStream2 {
+    let lib_crate = bridge.lib_crate;
     let imp = info
         .implementable
         .as_ref()
@@ -221,39 +237,30 @@ pub(super) fn generate_self_dispatch_bridge(
     //       itself `#[ffier::export]` (or at least having its own trait_impl
     //       entries), rather than inlining them into the subtrait's vtable.
     let own_methods = &imp.methods[..imp.own_method_count];
-    for m in own_methods.iter() {
+    // An associated type has no C type to return it as from Rust.
+    for m in own_methods
+        .iter()
+        .filter(|m| m.associated_return().is_none())
+    {
         let method_name = &m.name;
         let ffi_name_str = format!("{fn_pfx}{trait_snake}_{method_name}");
-        let ffi_name = format_ident!("{ffi_name_str}");
-
-        // Use the shared signature builder for params + return type.
-        // Self-dispatch always needs a `handle` param (even for raw_handle
-        // methods that have MetaReceiver::None) because the dispatcher reads
-        // the type tag from it. c_signature_for_method only adds handle for
-        // methods with a receiver, so prepend it when missing.
-        let c_sig = c_signature_for_method(m, prefix, handle_types, value_types, lib_crate);
-        let has_receiver = m.receiver != MetaReceiver::None;
-        let mut all_params: Vec<(&syn::Ident, &TokenStream2)> = Vec::new();
-        let handle_name = format_ident!("handle");
-        let handle_type = quote! { *mut core::ffi::c_void };
-        if !has_receiver {
-            all_params.push((&handle_name, &handle_type));
-        }
-        for p in &c_sig.params {
-            all_params.push((&p.name, &p.c_type));
-        }
-        let sig_names: Vec<_> = all_params.iter().map(|(n, _)| *n).collect();
-        let sig_types: Vec<_> = all_params.iter().map(|(_, t)| *t).collect();
-        let sig_ret = &c_sig.ret;
-
-        // Shared param conversion (same as exported methods / free functions).
-        let cp = match convert_params(&m.params, &c_sig, &ffi_name_str, trait_map, lib_crate) {
-            Ok(cp) => cp,
+        let mut bf = match bridge.method(m, prefix, &ffi_name_str) {
+            Ok(bf) => bf,
             Err(err) => return err,
         };
-        let converted_args = &cp.converted_args;
-        let pre_bindings = &cp.pre_bindings;
-        let vtable_pre_bindings = &cp.vtable_pre_bindings;
+        // Self-dispatch always needs a `handle` param (even for raw_handle
+        // methods that have MetaReceiver::None) because the dispatcher reads
+        // the type tag from it; the signature has one only for a receiver.
+        if m.receiver == MetaReceiver::None {
+            bf.sig.params.insert(
+                0,
+                CParam {
+                    name: format_ident!("handle"),
+                    c_type: quote! { *mut core::ffi::c_void },
+                },
+            );
+        }
+        let converted_args = bf.args();
 
         // Vtable indices are u16: the header stores its slot count as u16.
         let method_index_u16 =
@@ -284,22 +291,9 @@ pub(super) fn generate_self_dispatch_bridge(
                     if v.kind == TraitVariantKind::Wrapper && m.has_default() && !m.raw_handle() {
                         if let Some(helper) = &default_helper_path {
                             let obj_for_default = borrow_from_handle(ty, m.is_mut(), lib_crate);
-                            let default_base_call = quote! { #helper(obj #(, #converted_args)*) };
-                            let default_call_expr = wrap_concrete_dispatch(
-                                default_base_call,
-                                &cp.concrete_dispatch_params,
-                                &ffi_name_str,
-                                lib_crate,
-                            );
-                            let default_body = wrap_return(
-                                default_call_expr,
-                                &m.ret,
-                                &m.rust_ret,
-                                handle_types,
-                                value_types,
-                                error_map,
+                            let default_body = bf.returning(
+                                quote! { #helper(obj #(, #converted_args)*) },
                                 None,
-                                lib_crate,
                             );
                             quote! {
                                 let __metadata = unsafe { ffier::handle_metadata(handle) };
@@ -319,9 +313,12 @@ pub(super) fn generate_self_dispatch_bridge(
 
                 let (base_call, pre_binding) = if m.raw_handle() {
                     (
+                        // SAFETY: this branch runs only for a handle tagged `#ty`.
                         quote! {
-                            <#ty as #trait_path>::#method_name(
-                                handle as *const ffier::FfierHandle<#ty> #(, #converted_args)*)
+                            unsafe {
+                                <#ty as #trait_path>::#method_name(
+                                    handle as *const ffier::FfierHandle<#ty> #(, #converted_args)*)
+                            }
                         },
                         quote! {},
                     )
@@ -334,23 +331,7 @@ pub(super) fn generate_self_dispatch_bridge(
                         obj_binding,
                     )
                 };
-                let call_expr = wrap_concrete_dispatch(
-                    base_call,
-                    &cp.concrete_dispatch_params,
-                    &ffi_name_str,
-                    lib_crate,
-                );
-
-                let ret_body = wrap_return(
-                    call_expr,
-                    &m.ret,
-                    &m.rust_ret,
-                    handle_types,
-                    value_types,
-                    error_map,
-                    None,
-                    lib_crate,
-                );
+                let ret_body = bf.returning(base_call, None);
 
                 let variant_cfg = cfg_predicate_attr(v.cfg_predicate.as_ref());
                 quote! {
@@ -365,18 +346,14 @@ pub(super) fn generate_self_dispatch_bridge(
             .collect();
 
         let expected_str = format!("{trait_name} implementor");
-        let cfg_attr = m.cfg_attr();
-        bridge_fns.push(quote! {
-            #cfg_attr
-            #[unsafe(no_mangle)]
-            pub unsafe extern "C" fn #ffi_name(#(#sig_names: #sig_types),*) #sig_ret {
-                #(#vtable_pre_bindings)*
-                #(#pre_bindings)*
+        bridge_fns.push(bf.emit(
+            quote! {},
+            quote! {
                 let __type_tag = unsafe { __ffier_handle_tag(#ffi_name_str, handle) };
                 #(#dispatch_branches)*
                 __ffier_dispatch_panic(#ffi_name_str, #expected_str, #accepted_const, __type_tag);
-            }
-        });
+            },
+        ));
     }
 
     // Generate dispatching destroy function

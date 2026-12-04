@@ -1,6 +1,6 @@
 [package]
 name = "ffier"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Automatic FFI binding generator for Rust libraries"
@@ -10,7 +10,7 @@ default = ["std"]
 std = ["ffier-rt/std", "ffier-bridge/std"]
 
 [dependencies]
-ffier-rt = { path = "../ffier-rt" }
-ffier-bridge = { path = "../ffier-bridge" }
-ffier-impl = { path = "../ffier-impl" }
-ffier-builtins = { path = "../ffier-builtins" }
+ffier-rt = { version = "0.4.0", path = "../ffier-rt" }
+ffier-bridge = { version = "0.4.0", path = "../ffier-bridge" }
+ffier-impl = { version = "0.4.0", path = "../ffier-impl" }
+ffier-builtins = { version = "0.4.0", path = "../ffier-builtins" }

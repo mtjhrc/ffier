@@ -5,7 +5,9 @@ use syn::{GenericArgument, PathArguments, Type, spanned::Spanned, visit_mut::Vis
 
 use crate::cfg::{combine_cfg_predicates, extract_cfg_predicates};
 use crate::meta::{self, erase_lifetimes};
-use crate::types::{is_box_str, is_builtin_type_path, is_option, is_primitive, option_inner};
+use crate::types::{
+    box_inner, is_builtin_type_path, is_option, is_primitive, option_inner, self_projection,
+};
 
 /// Collect the lifetime occurrences of a type in AST order.
 ///
@@ -143,15 +145,24 @@ pub(crate) fn resolve_signature_types(
 
 /// Replace named types inside `ty` with definition-site aliases.
 ///
-/// References, slices, `impl Trait`, and the standard containers keep their
-/// structure so the generated signature stays exactly as the user wrote it.
+/// References, slices, arrays, `impl Trait`, and the standard containers keep
+/// their structure so the generated signature stays exactly as the user wrote
+/// it. An alias names one type, so wrapping one in `super::` would be invalid:
+/// `super::[T; N]` is not a path. Their contents are resolved instead.
 fn resolve_type(ty: &mut Type, ctx: &mut AliasContext) {
     match ty {
         Type::Reference(reference) => resolve_type(&mut reference.elem, ctx),
         Type::Slice(slice) => resolve_type(&mut slice.elem, ctx),
+        Type::Array(array) => resolve_type(&mut array.elem, ctx),
+        // A `macro_rules!` capture: resolve what it wraps.
+        Type::Group(group) => resolve_type(&mut group.elem, ctx),
         Type::Paren(paren) => resolve_type(&mut paren.elem, ctx),
         Type::Path(tp) if tp.path.is_ident("str") => {}
-        Type::Path(tp) if is_option(tp) => {
+        // `Self::X` resolves wherever the signature is used: in an impl of the
+        // trait, which defines `X`.
+        Type::Path(_) if self_projection(ty).is_some() => {}
+        // `Option<T>` and `Box<T>` keep their own spelling and resolve `T`.
+        Type::Path(tp) if is_option(tp) || box_inner(tp).is_some() => {
             if let Some(PathArguments::AngleBracketed(args)) =
                 tp.path.segments.last_mut().map(|s| &mut s.arguments)
                 && let Some(GenericArgument::Type(inner)) = args.args.first_mut()
@@ -173,16 +184,11 @@ fn resolve_type(ty: &mut Type, ctx: &mut AliasContext) {
                 }
             }
         }
-        Type::Path(_) if !is_primitive(ty) && !is_box_str_path(ty) => {
+        Type::Path(_) if !is_primitive(ty) => {
             *ty = ctx.alias_type(ty);
         }
         _ => {}
     }
-}
-
-/// `Box<str>` stays inline; it has a built-in `FfiType` impl.
-fn is_box_str_path(ty: &Type) -> bool {
-    matches!(ty, Type::Path(tp) if is_box_str(tp))
 }
 
 /// Tracks type aliases needed for cross-crate `$crate::` resolution in metadata macros.
@@ -194,6 +200,9 @@ pub(crate) struct AliasContext {
     pub(crate) current_cfg: Option<proc_macro2::TokenStream>,
     alias_cfgs: Vec<Option<proc_macro2::TokenStream>>,
     never_checks: Vec<proc_macro2::TokenStream>,
+    /// Associated types of the trait whose methods are parsed: each name and
+    /// the exported trait bounding it.
+    pub(crate) associated_types: Vec<(syn::Ident, syn::Ident)>,
 }
 
 impl AliasContext {
@@ -206,7 +215,17 @@ impl AliasContext {
             current_cfg: None,
             alias_cfgs: Vec::new(),
             never_checks: Vec::new(),
+            associated_types: Vec::new(),
         }
+    }
+
+    /// The name and bound of the associated type `ty` names as `Self::X`.
+    pub(crate) fn associated(&self, ty: &Type) -> Option<(syn::Ident, syn::Ident)> {
+        let name = self_projection(ty)?;
+        self.associated_types
+            .iter()
+            .find(|(declared, _)| declared == name)
+            .cloned()
     }
 
     /// Check the alias in the definition's scope, under the method's cfg.
@@ -225,12 +244,14 @@ impl AliasContext {
 
     /// Produce bridge_type tokens for any Rust type, including references.
     ///
-    /// Recursively handles reference and slice types, producing tokens
-    /// that resolve via `<T as FfiType>::CRepr` in the cdylib context.
-    /// Primitives and `str` are emitted directly; everything else gets
-    /// a `$crate::helper_mod::_TypeN` alias for cross-crate resolution.
+    /// Recursively handles wrapper forms, producing tokens that resolve via
+    /// `<T as FfiType>::CRepr` in the cdylib context. Primitives and `str` are
+    /// emitted directly; everything else gets a `$crate::helper_mod::_TypeN`
+    /// alias for cross-crate resolution.
     pub(crate) fn bridge_tokens(&mut self, ty: &Type) -> proc_macro2::TokenStream {
         match ty {
+            // A `macro_rules!` capture: its structure is what it wraps.
+            Type::Group(group) => self.bridge_tokens(&group.elem),
             Type::Reference(ref_ty) => {
                 let inner = self.bridge_tokens(&ref_ty.elem);
                 if ref_ty.mutability.is_some() {
@@ -253,13 +274,23 @@ impl AliasContext {
                 let elem = self.bridge_tokens(&sl.elem);
                 quote! { [#elem] }
             }
+            Type::Array(array) => {
+                let elem = self.bridge_tokens(&array.elem);
+                let len = &array.len;
+                quote! { [#elem; #len] }
+            }
             Type::Path(tp) if tp.path.is_ident("str") => quote! { str },
+            // See `resolve_type`: an impl of the trait resolves `Self::X`.
+            Type::Path(_) if self_projection(ty).is_some() => quote! { #ty },
             Type::Path(tp) if is_option(tp) => {
                 let inner_ty = option_inner(tp);
                 let inner = self.bridge_tokens(inner_ty);
                 quote! { Option<#inner> }
             }
-            Type::Path(tp) if is_box_str(tp) => quote! { Box<str> },
+            Type::Path(tp) if let Some(inner) = box_inner(tp) => {
+                let inner = self.bridge_tokens(inner);
+                quote! { Box<#inner> }
+            }
             _ => self.alias_tokens(ty),
         }
     }
@@ -282,6 +313,26 @@ impl AliasContext {
             return quote! { $crate::#helper::#alias };
         }
         quote! { $crate::#helper::#alias <#(#args),*> }
+    }
+
+    /// The alias for `ty` instantiated with `lifetimes`, in place of the
+    /// `'static` arguments [`alias_tokens`](Self::alias_tokens) uses.
+    ///
+    /// Needed by generated impls: they bind real lifetime parameters, so naming
+    /// the alias at `'static` would leave those parameters unconstrained.
+    pub(crate) fn alias_tokens_with(
+        &mut self,
+        ty: &Type,
+        lifetimes: &[syn::Lifetime],
+    ) -> proc_macro2::TokenStream {
+        let ty = &normalize_omitted_lifetimes(ty);
+        let alias = self.alias_ident(ty);
+        let helper = &self.helper_mod;
+        if lifetimes.is_empty() {
+            quote! { $crate::#helper::#alias }
+        } else {
+            quote! { $crate::#helper::#alias <#(#lifetimes),*> }
+        }
     }
 
     /// Build the alias for `ty` as a parsed type, for signature rewriting.

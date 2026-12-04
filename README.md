@@ -57,6 +57,25 @@ ffier::library_definition!("mylib", library_tag = 1,
 );
 ```
 
+#### Items in submodules and other crates
+
+ffier's metadata names an exported item through the root of the crate that
+defines it. An item in a submodule is registered by its path
+(`crate::api::Widget = 3`). When `library_definition!` lives in *another*
+crate, the defining crate must also re-export the item at its root with
+`#[ffier::reexport]`, which forwards ffier's definition-site helpers along with
+it:
+
+```rust
+// In the defining crate's lib.rs
+#[cfg(feature = "ffi")]
+#[ffier::reexport]
+pub use self::virtio::block::DiskFormat;
+```
+
+Without it, `library_definition!` fails with an error such as
+`cannot find _ffier_disk_format in $crate`.
+
 ### 2. Generate bridge code
 
 The bridge can be generated locally (same crate) or from a separate cdylib:
@@ -73,6 +92,9 @@ ffier::generate_bridge!(external = mylib::__ffier_mylib_metadata,
 ```
 
 `schema_output` is the JSON schema path, relative to `CARGO_MANIFEST_DIR`.
+Generated schemas include `metadata.version`. The C header and Rust client
+generators require an exact version match. The metadata object accepts only
+the `version` key.
 Feed it to the standalone generators:
 
 ```bash
@@ -95,7 +117,7 @@ ffier-dynlookup = ["dep:libloading"]
 ffier-strong = []
 
 [dependencies]
-ffier = { package = "ffier-rt", version = "..." }
+ffier-rt = "..."
 libloading = { version = "0.8", optional = true }
 ```
 
@@ -110,33 +132,35 @@ executable on Windows. Windows DLL clients should pass an explicit `HMODULE`
 from `libloading::os::windows::Library::into_raw()` (cast to a pointer) and
 keep the DLL loaded while the client is in use.
 
-Generated clients keep ffier loading and configuration APIs in an inline `ffi`
-module, alongside the library's root-level types and functions. With
-`ffier-dynlookup`, configure the lookup source once:
+Generated clients expose the library's safe types and functions at the root.
+The `ffi` module contains raw C bindings and vtable layouts. The `ffier`
+module contains symbol loading, configuration, `OwnedStr` and `OwnedPath`.
+Generated code refers to the runtime crate as `::ffier_rt`.
+With `ffier-dynlookup`, configure the lookup source once:
 
 ```rust
-use my_client::ffi;
+use my_client::ffier;
 
 // `handle` is a dlopen handle or Windows HMODULE cast to a pointer.
 // Keep its library loaded; `None` selects the platform default lookup source.
-unsafe { ffi::set_library_handle(Some(handle))?; }
-ffi::set_load_policy(ffi::LoadPolicy::Explicit)?; // optional; Lazy is the default
+unsafe { ffier::set_library_handle(Some(handle))?; }
+ffier::set_load_policy(ffier::LoadPolicy::Explicit)?; // optional; Lazy is the default
 ```
 
-`ffi::LoadPolicy::Lazy` resolves each symbol on first call and panics if lookup
-fails. `ffi::LoadPolicy::Explicit` panics on unloaded calls until
-`ffi::require(&[ffi::Symbol::...])` loads them, catching version mismatches up
-front. Each setter succeeds once; later calls return `ffi::SetLibraryError`.
-Without `ffi::set_library_handle`, lookups use the platform default source
+`ffier::LoadPolicy::Lazy` resolves each symbol on first call and panics if lookup
+fails. `ffier::LoadPolicy::Explicit` panics on unloaded calls until
+`ffier::require(&[ffier::Symbol::...])` loads them, catching version mismatches up
+front. Each setter succeeds once; later calls return `ffier::SetLibraryError`.
+Without `ffier::set_library_handle`, lookups use the platform default source
 described above.
-`ffi::Symbol::is_available()` probes without caching.
+`ffier::Symbol::is_available()` probes without caching.
 
 If the schema exports any vtable, the library must provide
 `PREFIX_vtable_handle_new`. All vtables share this allocator; explicit and lazy
 loading resolve it automatically.
 
-Strong linking keeps the same API: both setters and `ffi::require()` succeed as
-no-ops, and `ffi::Symbol::is_available()` returns `true`. Select it per application
+Strong linking keeps the same API: both setters and `ffier::require()` succeed as
+no-ops, and `ffier::Symbol::is_available()` returns `true`. Select it per application
 without regenerating:
 
 ```toml
@@ -182,11 +206,13 @@ ffier::library_definition!("mylib", library_tag = 1, value Packet);
 ```
 
 Fields may be FFI scalars (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`, `bool`,
-`f32`, `f64`), exported enums, exported bitflags, or other value structs used
-inline. Nested structs are supported; pointers to structs *inside* a struct are
-not. References, lifetimes, generics, `Option` fields, packed or aligned
-layouts, empty structs, private fields, raw identifiers, and field-level `cfg`
-are rejected at compile time. A missing `Copy` derive is also rejected: the
+`f32`, `f64`), exported enums, exported bitflags, borrow types such as
+`BorrowedFd<'a>`, other value structs used inline, or fixed-size arrays of any
+of these. A struct may declare lifetime parameters for its borrow-type fields.
+Pointers to structs *inside* a struct are not supported. References, type or
+const generics, `Option` fields, packed or aligned layouts, empty structs,
+private fields, raw identifiers, and field-level `cfg` are rejected at compile
+time. A missing `Copy` derive is also rejected: the
 by-value ABI treats the struct as plain data, so it must not have drop glue.
 Exported enums must use `#[repr(uN)]`/`#[repr(iN)]`.
 
@@ -207,6 +233,11 @@ has to stay distinguishable from an output the callee never wrote.
 
 See [value struct returns](docs/value-struct-returns.md) for all four
 signatures, the write order, and the caller contract.
+
+An exported trait can declare associated types bounded by another exported
+trait, such as a factory returning `Self::Instance`. A C implementation
+returns a vtable object of the bound trait. See
+[associated types](docs/associated-types.md).
 
 Export a diverging operation with `-> !` or `-> Never`. An operation that
 returns only on error can use `Result<Never, E>`. Define `Never` as an alias
@@ -231,16 +262,24 @@ anything else. Validation may be added in a later version.
 - **`library_definition!`** -- register all exported types in one place with
   stable type tags and a shared library prefix
 - Strings as `ptr + len` (no null-terminator copies)
-- Builder pattern support (by-value self methods)
-- Lifetime-preserving borrowed handles
+- Use `#[ffier(returns_self)]` on `self -> Self` or `self -> Result<Self, E>`
+  methods to replace the C receiver handle in its slot. On a borrowed receiver
+  with a matching reference return, the C ABI discards the reference.
+  Generated Rust returns its receiver for chaining. Fallible methods still
+  report errors.
+- Lifetime-bearing handles (e.g. a `View<'a>` returned by value); handles
+  themselves are returned owned, and borrowed handle returns (`&H`,
+  `Result<&H, E>`) are rejected at compile time
 - Explicit receiver lifetimes preserved in generated clients:
   `fn apply<'a>(&'a self, overlay: &mut Overlay<'a>)` keeps the receiver
   alive while the overlay retains its data. Opaque client handles preserve
   explicitly declared, compiler-verified lifetime variance. Trait default
   helpers preserve receiver mutability and the receiver tie of elided output
   lifetimes.
-- `&[&str]` and primitive slice parameters (`&[u8]`, `&[i32]`, ...). Slices
-  of handles are rejected at compile time.
+- `&[&str]` and value slice parameters (`&[u8]`, `&[i32]`, `&[ValueStruct]`,
+  ...). Slices of handles are rejected at compile time.
+- Fixed-size arrays as value-struct fields and as `&[T; N]`, `&mut [T; N]` or
+  `[T; N]` parameters; `[Option<OwnedFd>; 4]` moves up to four fds to the callee
 - File descriptor passing (`OwnedFd`, `BorrowedFd`)
 - `#[ffier(skip)]` marks a Rust-only method on a `no_vtable` callback trait:
   it needs no vtable slot index and keeps its native signature and default
@@ -270,6 +309,21 @@ Clients can inspect and forward received payload errors, but cannot yet
 construct new ones. Mark a tuple field `#[ffier(opaque)]` to hide it, or mark
 the variant opaque to hide all its fields. Other fields remain inspectable.
 Payload errors use native `Display`, including details from opaque fields.
+
+A generated client panics on a code it does not know, such as a variant a
+newer library added, unless the enum marks a catch-all variant:
+
+```rust
+#[error("internal error: {0}")]
+#[ffier(code = 9, opaque, unknown)]
+Internal(Box<str>),
+```
+
+The library returns its real codes as before. The client maps its own code
+and every unknown one to the catch-all, which keeps the code (`code()`) and
+the library's error handle: `Display` shows the library's message, and
+forwarding the error hands the same code and handle back. The catch-all's
+fields must all be opaque, since an unknown code's payload cannot be read.
 
 ## Opaque lifetime variance
 
@@ -313,7 +367,19 @@ With `ptr + len`, the pointer borrows directly from the source -- no
 allocation, no copy, no ownership transfer.
 
 A convenience macro (`PREFIX_STR(s)`, e.g. `MYLIB_STR(s)`) is generated in
-the C header to construct these from string literals.
+the C header to construct these from string literals. `{NULL, 0}` is the empty
+string.
+
+### Owned strings and paths
+
+A `Box<str>` or `Box<Path>` return hands C an allocation of the library's own
+allocator. Free it with `PREFIX_str_free` / `PREFIX_path_free`, or pass it back
+to a function of the same library taking `Box<str>` / `Box<Path>`, which
+consumes it. Such a parameter only accepts a value that library returned: it is
+freed with that library's allocator. A generated Rust client represents these
+values as `ffier::OwnedStr` / `ffier::OwnedPath`, which free through the
+library when dropped, so a client never frees library memory with its own
+allocator.
 
 ## Path representation
 
@@ -326,6 +392,11 @@ string type. UTF-8 is valid on every platform and is not re-validated:
 - Windows: WTF-8, a superset of UTF-8.
 - macOS: the OS resolves names as UTF-8.
 - Linux and other Unixes: arbitrary bytes except NUL.
+
+A C caller on Windows holding a `wchar_t` path cannot produce WTF-8 itself. A
+library can register the builtin `fn ffier::builtins::path_from_wide`, which
+takes UTF-16 code units and returns an owned path to pass to the library's
+`&Path` parameters and free with `PREFIX_path_free`.
 
 ## Thread safety
 

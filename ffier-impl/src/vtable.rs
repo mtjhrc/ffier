@@ -8,12 +8,21 @@ use syn::{Token, parse::Parse, parse_macro_input};
 
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
+/// An associated type of the trait, as `(Name, Bound, requires_static, (cfg))`.
+struct AssociatedTypeInput {
+    name: syn::Ident,
+    bound: syn::Ident,
+    requires_static: bool,
+    cfg: Option<proc_macro2::TokenStream>,
+}
+
 /// Input format:
 /// ```ignore
 /// vtable_struct = Ident;
 /// wrapper = Ident;
 /// trait_path = (token tokens);
 /// trait_generics = (token tokens);  // e.g. <'static> or empty
+/// associated_types = [(Name, Bound, requires_static, (cfg)), ...];
 /// crate_path = (token tokens);      // typically $crate
 /// handles = [Ident, Ident, ...];
 /// num_slots = N;
@@ -25,6 +34,7 @@ struct GenerateVtableInput {
     wrapper: syn::Ident,
     trait_path: proc_macro2::TokenStream,
     trait_generics: proc_macro2::TokenStream,
+    associated_types: Vec<AssociatedTypeInput>,
     crate_path: proc_macro2::TokenStream,
     handles: Vec<syn::Ident>,
     values: Vec<syn::Ident>,
@@ -41,6 +51,7 @@ impl Parse for GenerateVtableInput {
         let mut wrapper = None;
         let mut trait_path = None;
         let mut trait_generics = None;
+        let mut associated_types = Vec::new();
         let mut crate_path = None;
         let mut handles = Vec::new();
         let mut values = Vec::new();
@@ -72,6 +83,34 @@ impl Parse for GenerateVtableInput {
                     let content;
                     syn::parenthesized!(content in input);
                     trait_generics = Some(content.parse::<proc_macro2::TokenStream>()?);
+                    input.parse::<Token![;]>()?;
+                }
+                "associated_types" => {
+                    let content;
+                    syn::bracketed!(content in input);
+                    while !content.is_empty() {
+                        let inner;
+                        syn::parenthesized!(inner in content);
+                        let name: syn::Ident = inner.parse()?;
+                        inner.parse::<Token![,]>()?;
+                        let bound: syn::Ident = inner.parse()?;
+                        inner.parse::<Token![,]>()?;
+                        let requires_static = inner.parse::<syn::LitBool>()?.value;
+                        inner.parse::<Token![,]>()?;
+                        let cfg;
+                        syn::parenthesized!(cfg in inner);
+                        let cfg = cfg.parse::<proc_macro2::TokenStream>()?;
+                        let cfg = (!cfg.is_empty()).then_some(cfg);
+                        associated_types.push(AssociatedTypeInput {
+                            name,
+                            bound,
+                            requires_static,
+                            cfg,
+                        });
+                        if !content.is_empty() {
+                            content.parse::<Token![,]>()?;
+                        }
+                    }
                     input.parse::<Token![;]>()?;
                 }
                 "crate_path" => {
@@ -178,6 +217,7 @@ impl Parse for GenerateVtableInput {
                 syn::Error::new(proc_macro2::Span::call_site(), "missing trait_path")
             })?,
             trait_generics: trait_generics.unwrap_or_default(),
+            associated_types,
             crate_path: crate_path.ok_or_else(|| {
                 syn::Error::new(proc_macro2::Span::call_site(), "missing crate_path")
             })?,
@@ -203,69 +243,16 @@ fn vtable_c_fn_sig(
     handle_names: &std::collections::HashSet<String>,
     value_names: &std::collections::HashSet<String>,
 ) -> (Vec<proc_macro2::TokenStream>, proc_macro2::TokenStream) {
+    let sig = crate::c_abi::c_signature(
+        m,
+        handle_names,
+        value_names,
+        &crate::ffi_traits::local_token(),
+    );
+    // The callback's first argument is its user-data pointer.
     let mut param_types = vec![quote! { *mut core::ffi::c_void }];
-    for p in &m.params {
-        match &p.kind {
-            crate::meta::MetaParamKind::ImplTrait { .. } => {
-                param_types.push(quote! { *mut core::ffi::c_void });
-            }
-            crate::meta::MetaParamKind::StrSlice => {
-                param_types.push(quote! { *const ffier::FfierBytes });
-                param_types.push(quote! { usize });
-            }
-            crate::meta::MetaParamKind::PrimitiveSlice(tp) => {
-                let bt = &tp.bridge_type;
-                param_types
-                    .push(quote! { *const <#bt as ffier::FfiType<__FfierLocalToken>>::CRepr });
-                param_types.push(quote! { usize });
-            }
-            crate::meta::MetaParamKind::Regular(tp) => {
-                let bt = &tp.bridge_type;
-                param_types.push(quote! { <#bt as ffier::FfiType<__FfierLocalToken>>::CRepr });
-            }
-        }
-    }
-
-    let err_out = quote! { *mut *mut core::ffi::c_void };
-    let fn_ret = match classify_return(&m.ret, &m.rust_ret, handle_names, value_names) {
-        ReturnShape::Void | ReturnShape::Never => quote! {},
-        ReturnShape::ResultNeverOk { .. } => {
-            param_types.push(err_out);
-            quote! { -> ffier::FfierResult }
-        }
-        ReturnShape::OptionalValue { inner, .. } => {
-            param_types.push(quote! { *mut <#inner as ffier::FfiType<__FfierLocalToken>>::CRepr });
-            quote! { -> bool }
-        }
-        ReturnShape::Value { tp, .. } => {
-            let bt = &tp.bridge_type;
-            quote! { -> <#bt as ffier::FfiType<__FfierLocalToken>>::CRepr }
-        }
-        ReturnShape::Result { ok, conv, .. } => match conv {
-            ResultConv::OptionalValueOutParam { inner } => {
-                param_types.push(quote! { *mut bool });
-                param_types
-                    .push(quote! { *mut <#inner as ffier::FfiType<__FfierLocalToken>>::CRepr });
-                param_types.push(err_out);
-                quote! { -> ffier::FfierResult }
-            }
-            ResultConv::OwnedHandleOrNull | ResultConv::BorrowedHandleOrNull => {
-                param_types.push(err_out);
-                quote! { -> *mut core::ffi::c_void }
-            }
-            ResultConv::OutParam => {
-                if let Some(tp) = ok {
-                    let bt = &tp.bridge_type;
-                    param_types
-                        .push(quote! { *mut <#bt as ffier::FfiType<__FfierLocalToken>>::CRepr });
-                }
-                param_types.push(err_out);
-                quote! { -> ffier::FfierResult }
-            }
-        },
-    };
-
-    (param_types, fn_ret)
+    param_types.extend(sig.params.into_iter().map(|p| p.c_type));
+    (param_types, sig.ret)
 }
 
 pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
@@ -295,13 +282,45 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
         .map(|(name, path)| (name.to_string(), path))
         .collect();
 
-    // Parse each method's metadata using the existing MetaMethod parser
+    // Parse each method's metadata using the existing MetaMethod parser. A C
+    // callback returns an associated type as an owned handle of its bound,
+    // which this wrapper's impl names as the associated type.
     let parsed_methods: Vec<crate::meta::MetaMethod> = inp
         .methods
         .iter()
         .map(|tokens| {
-            syn::parse2::<crate::meta::MetaMethod>(tokens.clone())
-                .expect("failed to parse method metadata in __generate_vtable")
+            let mut method = syn::parse2::<crate::meta::MetaMethod>(tokens.clone())
+                .expect("failed to parse method metadata in __generate_vtable");
+            if let crate::meta::MetaReturn::Value(tp)
+            | crate::meta::MetaReturn::Result { ok: Some(tp), .. } = &mut method.ret
+                && let Some(associated) = &tp.associated
+            {
+                let bound_wrapper = format_ident!("Vtable{}", associated.bound);
+                tp.bridge_type = syn::parse_quote! { #bound_wrapper<'static> };
+            }
+            method
+        })
+        .collect();
+
+    // Also checked by the bridge; a library crate without one gets it here.
+    let owner = Some(&trait_name as &dyn std::fmt::Display);
+    if let Some(error) = parsed_methods
+        .iter()
+        .filter(|m| m.cfg.is_none())
+        .find_map(|m| crate::return_shape::reject_borrowed_handle_return(owner, m, &handle_names))
+    {
+        return error.into();
+    }
+    let borrowed_return_asserts: Vec<_> = parsed_methods[..inp.own_method_count]
+        .iter()
+        .filter_map(|m| {
+            crate::return_shape::assert_no_borrowed_handle_return(
+                owner,
+                m,
+                &handle_names,
+                &value_names,
+                &quote! { __FfierLocalToken },
+            )
         })
         .collect();
 
@@ -411,39 +430,22 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
 
             let mut vtable_pre = Vec::<proc_macro2::TokenStream>::new();
             let mut vtable_args = Vec::<proc_macro2::TokenStream>::new();
+            let local_token = crate::ffi_traits::local_token();
             for p in &m.params {
-                let id = &p.name;
-                match &p.kind {
-                    crate::meta::MetaParamKind::ImplTrait { .. } => {
-                        vtable_args.push(quote! { core::ptr::null_mut() });
-                    }
-                    crate::meta::MetaParamKind::StrSlice => {
-                        let vec_id = format_ident!("__{id}_ffierbytes");
-                        vtable_pre.push(quote! {
-                            let #vec_id: Vec<ffier::FfierBytes> = #id.iter()
-                                .map(|s| unsafe { ffier::FfierBytes::from_str(s) })
-                                .collect();
-                        });
-                        vtable_args.push(quote! { #vec_id.as_ptr() });
-                        vtable_args.push(quote! { #vec_id.len() });
-                    }
-                    crate::meta::MetaParamKind::PrimitiveSlice(_) => {
-                        // Primitives are layout-compatible with their CRepr,
-                        // so just pass the slice pointer and length directly.
-                        vtable_args.push(quote! { #id.as_ptr() });
-                        vtable_args.push(quote! { #id.len() });
-                    }
-                    crate::meta::MetaParamKind::Regular(_) => {
-                        vtable_args.push(quote! { ffier::IntoC::<__FfierLocalToken>::into_c(#id) });
-                    }
-                }
+                let converted = crate::conv::lower_arg(p, &handle_names, &local_token);
+                vtable_pre.extend(converted.pre);
+                vtable_args.extend(converted.exprs);
             }
+            let lift_ok = |tp: &crate::meta::MetaTypePair, raw| {
+                let token = crate::c_abi::token_for(tp, &local_token);
+                crate::conv::lift_value(&token, &raw)
+            };
 
-            // Build the call expression
-            let raw_call = quote! { {
-                #(#vtable_pre)*
+            // Build the call expression. `vtable_pre` wraps every return
+            // branch below, so its bindings live through the call.
+            let raw_call = quote! {
                 unsafe { __f(self.value.user_data as *mut core::ffi::c_void, #(#vtable_args),*) }
-            } };
+            };
 
             // Build vtable_branch (converting C result back to Rust)
             let vtable_branch = if has_impl_trait_params {
@@ -457,7 +459,7 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                     )
                 }
             } else {
-                match classify_return(&m.ret, &m.rust_ret, &handle_names, &value_names) {
+                let branch = match classify_return(&m.ret, &m.rust_ret, &handle_names, &value_names) {
                     ReturnShape::Void => raw_call.clone(),
                     // A C callback must not return from a never-returning
                     // method; never hand back an uninhabited value.
@@ -470,7 +472,6 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                     ReturnShape::ResultNeverOk { err_ident } => {
                         let err_ty = format_ident!("{err_ident}");
                         quote! {{
-                            #(#vtable_pre)*
                             let mut __err: *mut core::ffi::c_void = core::ptr::null_mut();
                             let __r = unsafe { __f(
                                 self.value.user_data as *mut core::ffi::c_void,
@@ -484,6 +485,7 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                         }}
                     }
                     ReturnShape::OptionalValue { .. } => {
+                        let value = crate::conv::lift_value(&local_token, &quote! { __out.assume_init() });
                         // Optional value return: the C side returns the
                         // presence flag and writes the value only when set.
                         let args = quote! { #(#vtable_args),* };
@@ -499,18 +501,20 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                                 #args #sep __out.as_mut_ptr(),
                             ) };
                             if __is_some {
-                                Some(unsafe { ffier::FromC::<__FfierLocalToken>::from_c(__out.assume_init()) })
+                                Some(#value)
                             } else {
                                 None
                             }
                         }}
                     }
-                    ReturnShape::Value { .. } => quote! { unsafe { ffier::FromC::<__FfierLocalToken>::from_c(#raw_call) } },
+                    ReturnShape::Value { tp, .. } => lift_ok(tp, raw_call.clone()),
                     ReturnShape::Result { ok, err_ident, conv } => {
                         let err_ty = format_ident!("{err_ident}");
                         match conv {
                             // Presence flag plus a separate value out-param.
-                            ResultConv::OptionalValueOutParam { inner } => quote! {{
+                            ResultConv::OptionalValueOutParam { inner } => {
+                                let value = crate::conv::lift_value(&local_token, &quote! { __out.assume_init() });
+                                quote! {{
                                 let mut __is_some = false;
                                 let mut __out = core::mem::MaybeUninit::<<#inner as ffier::FfiType<__FfierLocalToken>>::CRepr>::uninit();
                                 let mut __err: *mut core::ffi::c_void = core::ptr::null_mut();
@@ -524,22 +528,22 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                                 if __r == ffier::FFIER_RESULT_SUCCESS {
                                     ffier::ffier_callback_success(#callback_name, __err);
                                     if __is_some {
-                                        Ok(Some(unsafe {
-                                            <#inner as ffier::FromC<__FfierLocalToken>>::from_c(__out.assume_init())
-                                        }))
+                                        Ok(Some(#value))
                                     } else {
                                         Ok(None)
                                     }
                                 } else {
                                     Err(unsafe { ffier::ffier_callback_error::<__FfierLocalToken, #err_ty>(#callback_name, Some(__r), __err) })
                                 }
-                            }},
-                            // GLib-style: __f returns the handle or null, the
-                            // error through an out-param. A borrowed handle is
-                            // converted like a plain `&Handle` return.
-                            ResultConv::OwnedHandleOrNull | ResultConv::BorrowedHandleOrNull => {
+                            }}
+                            }
+                            // The callback returns the owned handle or null.
+                            ResultConv::OwnedHandleOrNull => {
                                 let ok_conversion = match ok {
-                                    Some(_) => quote! { Ok(unsafe { ffier::FromC::<__FfierLocalToken>::from_c(__raw) }) },
+                                    Some(tp) => {
+                                        let value = lift_ok(tp, quote! { __raw });
+                                        quote! { Ok(#value) }
+                                    }
                                     None => quote! { Ok(()) },
                                 };
                                 quote! {{
@@ -561,9 +565,12 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                             // out-param.
                             ResultConv::OutParam => {
                                 let (ok_decl, ok_conversion, out_param) = match ok {
-                                    Some(_) => (
+                                    Some(tp) => (
                                         quote! { let mut __out = core::mem::MaybeUninit::uninit(); },
-                                        quote! { Ok(unsafe { ffier::FromC::<__FfierLocalToken>::from_c(__out.assume_init()) }) },
+                                        {
+                                            let value = lift_ok(tp, quote! { __out.assume_init() });
+                                            quote! { Ok(#value) }
+                                        },
                                         quote! { __out.as_mut_ptr(), },
                                     ),
                                     None => (quote! {}, quote! { Ok(()) }, quote! {}),
@@ -587,7 +594,11 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                             }
                         }
                     }
-                }
+                };
+                quote! {{
+                    #(#vtable_pre)*
+                    #branch
+                }}
             };
 
             // None branch: fallback or panic
@@ -647,6 +658,8 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                     return None;
                 }
                 let bt = &tp.bridge_type;
+                // A foreign ok type's impls live under its own library's token.
+                let tok = crate::c_abi::token_for(tp, &quote! { __FfierLocalToken });
                 let ok_is_handle = conv.is_handle_or_null();
                 let method_name = m.name.to_string();
                 // The assertion names the ok type, which may only exist in the
@@ -655,7 +668,7 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
                 Some(quote! {
                     #cfg_attr
                     assert!(
-                        <#bt as ffier::FfiType<__FfierLocalToken>>::IS_HANDLE == #ok_is_handle,
+                        <#bt as ffier::FfiType<#tok>>::IS_HANDLE == #ok_is_handle,
                         concat!(
                             "handle detection mismatch for method `",
                             #method_name,
@@ -668,6 +681,55 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
             }
         })
         .collect();
+    let local_token = crate::ffi_traits::local_token();
+    let foreign_assertions = own_non_raw
+        .iter()
+        .filter_map(|m| crate::c_abi::assert_foreign_method(m, &local_token));
+
+    // An associated value lives as long as the callback that returned it. A
+    // `'static` bound leaves only `'static` callbacks able to implement the
+    // trait, but only in builds where that associated type exists.
+    let static_cfgs: Vec<_> = inp
+        .associated_types
+        .iter()
+        .filter(|a| a.requires_static)
+        .map(|a| &a.cfg)
+        .collect();
+    let static_always = static_cfgs.iter().any(|cfg| cfg.is_none());
+    let static_predicates: Vec<_> = static_cfgs.iter().filter_map(|cfg| cfg.as_ref()).collect();
+    let wrapper_impl = |impl_lifetime: proc_macro2::TokenStream,
+                        wrapper_lifetime: proc_macro2::TokenStream| {
+        let associated_impls = inp.associated_types.iter().map(|a| {
+            let AssociatedTypeInput {
+                name, bound, cfg, ..
+            } = a;
+            let bound_wrapper = format_ident!("Vtable{bound}");
+            let cfg_attr = crate::meta::cfg_predicate_attr(cfg.as_ref());
+            quote! { #cfg_attr type #name = #bound_wrapper<#wrapper_lifetime>; }
+        });
+        quote! {
+            impl #impl_lifetime #trait_path #trait_generics for #wrapper<#wrapper_lifetime> {
+                #(#associated_impls)*
+                #(#own_method_impls)*
+            }
+        }
+    };
+    let wrapper_impls = if static_always {
+        wrapper_impl(quote! {}, quote! { 'static })
+    } else if inp.associated_types.is_empty() {
+        wrapper_impl(quote! {}, quote! { '_ })
+    } else if static_predicates.is_empty() {
+        wrapper_impl(quote! { <'__ffier_callback> }, quote! { '__ffier_callback })
+    } else {
+        let static_impl = wrapper_impl(quote! {}, quote! { 'static });
+        let any_impl = wrapper_impl(quote! { <'__ffier_callback> }, quote! { '__ffier_callback });
+        quote! {
+            #[cfg(any(#(#static_predicates),*))]
+            #static_impl
+            #[cfg(not(any(#(#static_predicates),*)))]
+            #any_impl
+        }
+    };
 
     let output = quote! {
         #[repr(C)]
@@ -686,10 +748,10 @@ pub(crate) fn __generate_vtable(input: TokenStream) -> TokenStream {
             use #crate_path::*;
 
             #(#handle_assertions)*
+            #(#borrowed_return_asserts)*
+            #(#foreign_assertions)*
 
-            impl #trait_path #trait_generics for #wrapper<'_> {
-                #(#own_method_impls)*
-            }
+            #wrapper_impls
 
         };
     };

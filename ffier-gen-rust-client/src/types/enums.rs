@@ -5,7 +5,8 @@ use std::fmt::Write;
 use ffier_schema::{EnumType, Library, TypeKind};
 
 use crate::cfg::emit_cfg_attr;
-use crate::ffi_traits::emit_conversions;
+
+use super::{emit_conversions, emit_transparent};
 
 pub(crate) fn emit_enum_type(out: &mut String, en: &EnumType, lib: &Library) {
     let entry = lib.type_entry(&en.name).unwrap();
@@ -43,6 +44,10 @@ pub(crate) fn emit_enum_type(out: &mut String, en: &EnumType, lib: &Library) {
         &format!("self as {repr}"),
         &from_c,
     );
+    // `#[repr(int)]` gives the enum its integer's layout. A discriminant C
+    // sends in a slice or array is reinterpreted, not checked like `from_c`,
+    // so it must be a declared one.
+    emit_transparent(out, en.cfg.as_ref(), "", &en.name);
 }
 
 // ===========================================================================
@@ -77,4 +82,7 @@ pub(crate) fn emit_bitflags_type(out: &mut String, bf: &EnumType, lib: &Library)
         "self.bits()",
         "Self::from_bits_retain(repr)",
     );
+    // `#[repr(transparent)]` over the integer, and every bit pattern is a
+    // valid set of flags.
+    emit_transparent(out, bf.cfg.as_ref(), "", &bf.name);
 }

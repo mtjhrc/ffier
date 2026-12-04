@@ -20,7 +20,7 @@ mod thread_tests {
 
 // Manual extern for the hand-written debug bridge function.
 unsafe extern "C" {
-    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ffier::FfierBytes;
+    pub fn ft_debug_fruit_dispatch_kind(handle: *mut core::ffi::c_void) -> ::ffier_rt::FfierBytes;
 }
 
 #[cfg(test)]
@@ -29,7 +29,7 @@ fn init() {
     {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| unsafe {
-            ffi::set_library_handle(Some(load_test_dll("ffier_test_lib"))).unwrap();
+            ffier::set_library_handle(Some(load_test_dll("ffier_test_lib"))).unwrap();
         });
     }
     ffier_test_foreign_lib_via_cdylib::init_for_tests();
@@ -46,6 +46,18 @@ mod callback_errors {
 }
 
 #[cfg(test)]
+mod array_param_tests {
+    use super as api;
+
+    use super::init;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../array_params_client.rs"
+    ));
+}
+
+#[cfg(test)]
 mod receiver_default_tests {
     use super as api;
 
@@ -54,6 +66,30 @@ mod receiver_default_tests {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../receiver_defaults.rs"
+    ));
+}
+
+#[cfg(test)]
+mod returns_self_tests {
+    use super as api;
+
+    use super::init;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../returns_self_client.rs"
+    ));
+}
+
+#[cfg(test)]
+mod associated_type_tests {
+    use super as api;
+
+    use super::init;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../associated_types_client.rs"
     ));
 }
 
@@ -67,6 +103,40 @@ mod variance_tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../variance_client.rs"
     ));
+}
+
+/// Boxing a callback can panic. It happens before any other argument is
+/// released, so an owned fd array is still the caller's and closes on unwind.
+#[cfg(all(test, unix))]
+mod callback_boxing_panics {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+
+    struct PanicsWhenBoxed;
+
+    impl super::FdSink for PanicsWhenBoxed {
+        fn accept(&mut self, _: [Option<OwnedFd>; 2]) -> Result<u32, super::TestError> {
+            unreachable!("never boxed, so never called")
+        }
+
+        fn __into_callback_handle(self) -> ::ffier_rt::CallbackHandle<Box<Self>> {
+            panic!("boxing failed")
+        }
+    }
+
+    #[test]
+    fn an_owned_fd_array_closes_when_a_callback_fails_to_box() {
+        super::init();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let fd: OwnedFd = reader.into();
+        let call = std::panic::catch_unwind(|| {
+            let _ = super::feed_fd_sink(PanicsWhenBoxed, [Some(fd), None]);
+        });
+        assert!(call.is_err());
+        // The read end was dropped by the unwinding caller, not leaked.
+        let error = writer.write(b"x").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
 }
 
 #[cfg(test)]
@@ -84,7 +154,7 @@ mod unloaded_fieldless_errors {
     fn fieldless_values_need_no_symbols_and_display_only_needs_result_message() {
         #[cfg(all(windows, not(feature = "ffier-strong")))]
         unsafe {
-            api::ffi::set_library_handle(Some(crate::load_test_dll("ffier_test_lib"))).unwrap();
+            api::ffier::set_library_handle(Some(crate::load_test_dll("ffier_test_lib"))).unwrap();
         }
         let custom = api::TestError::CustomMessage;
         let invalid = api::TestError::InvalidInput();
@@ -93,8 +163,8 @@ mod unloaded_fieldless_errors {
         drop(custom);
         drop(invalid);
 
-        use api::ffi::Symbol;
-        api::ffi::require(&[Symbol::FtResultMessage, Symbol::FtTestErrorDropCount]).unwrap();
+        use api::ffier::Symbol;
+        api::ffier::require(&[Symbol::FtResultMessage, Symbol::FtTestErrorDropCount]).unwrap();
         let before = api::test_error_drop_count();
         assert_eq!(
             api::TestError::CustomMessage.to_string(),
@@ -110,17 +180,11 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(feature = "ffier-strong")]
     fn generated_empty_trait_vtable_has_no_method_slots() {
         init();
         use std::cell::Cell;
         use std::mem::size_of;
         use std::rc::Rc;
-
-        unsafe extern "C" {
-            fn ft_empty_trait_destroy(handle: *mut core::ffi::c_void);
-            fn ft_retired_trait_destroy(handle: *mut core::ffi::c_void);
-        }
 
         struct Marker(Rc<Cell<usize>>);
         impl EmptyTrait for Marker {}
@@ -132,24 +196,27 @@ mod tests {
         }
 
         let slot_size = size_of::<Option<unsafe extern "C" fn()>>();
-        let header_size = size_of::<ffier::VtableHeader>();
+        let header_size = size_of::<::ffier_rt::VtableHeader>();
         let empty = __ffier_vtable_EmptyTrait::<Marker>();
         assert_eq!(empty._num_slots, 0);
-        assert_eq!(size_of::<EmptyTraitVtable>(), header_size + slot_size);
+        assert_eq!(size_of::<ffi::EmptyTraitVtable>(), header_size + slot_size);
         let retired = __ffier_vtable_RetiredTrait::<Marker>();
         assert_eq!(retired._num_slots, 3);
-        assert_eq!(size_of::<RetiredTraitVtable>(), header_size + 4 * slot_size);
+        assert_eq!(
+            size_of::<ffi::RetiredTraitVtable>(),
+            header_size + 4 * slot_size
+        );
         assert!(retired.__reserved_0.is_none());
         assert!(retired.__reserved_1.is_none());
         assert!(retired.__reserved_2.is_none());
 
         let drops = Rc::new(Cell::new(0));
         unsafe {
-            ft_empty_trait_destroy(EmptyTrait::__into_raw_handle(Marker(drops.clone())));
+            ffi::ft_empty_trait_destroy(EmptyTrait::__into_raw_handle(Marker(drops.clone())));
         }
         assert_eq!(drops.get(), 1);
         unsafe {
-            ft_retired_trait_destroy(RetiredTrait::__into_raw_handle(Marker(drops.clone())));
+            ffi::ft_retired_trait_destroy(RetiredTrait::__into_raw_handle(Marker(drops.clone())));
         }
         assert_eq!(drops.get(), 2);
     }
@@ -158,9 +225,9 @@ mod tests {
     #[test]
     fn optional_api_is_discoverable_without_its_schema_feature() {
         init();
-        use ffi::Symbol;
+        use super::ffier::Symbol;
 
-        ffi::require(&[
+        ffier::require(&[
             Symbol::FtOptionalWidgetNew,
             Symbol::FtOptionalWidgetDestroy,
             Symbol::FtOptionalWidgetBase,
@@ -320,6 +387,11 @@ mod tests {
         let mut w = Widget::new();
         w.set_tags(&["alpha", "beta", "gamma"]);
         assert_eq!(w.tags_joined(), "alpha,beta,gamma");
+
+        let apple = Apple::new(42);
+        let count_tags = __ffier_vtable_Fruit::<Apple>().count_tags.unwrap();
+        let user_data = core::ptr::from_ref(&apple).cast_mut().cast();
+        assert_eq!(unsafe { count_tags(user_data, core::ptr::null(), 0) }, 42);
     }
 
     // ================================================================
@@ -454,21 +526,6 @@ mod tests {
         assert_eq!(g.get(), 34);
     }
 
-    #[test]
-    fn method_returning_borrowed_handle() {
-        init();
-        let w = Widget::new();
-        // Widget has an internal gadget with value 42.
-        let g = w.gadget();
-        assert_eq!(g.get(), 42);
-        // g is an owned Gadget wrapper around a borrowed handle.
-        // Dropping g calls ft_gadget_destroy, which deallocates the
-        // shell without dropping the inner Gadget (still owned by w).
-        drop(g);
-        // Widget is still alive and usable.
-        assert_eq!(w.name(), "widget");
-    }
-
     // ================================================================
     // Builder pattern (by-value self -> Self)
     // ================================================================
@@ -595,66 +652,6 @@ mod tests {
         assert_eq!(Apple::new(7).category(), 7);
         assert_eq!(Orange::new(13).category(), 13);
     }
-
-    // ================================================================
-    // Vtable / exported traits
-    // TODO: VtableProcessor needs `impl Processor` from the generator
-    //       before these tests can work. See generated.rs.
-    // ================================================================
-
-    // use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-    //
-    // static LAST_NOTIFY_CODE: AtomicI32 = AtomicI32::new(-1);
-    // static DROP_CALLED: AtomicBool = AtomicBool::new(false);
-    //
-    // unsafe extern "C" fn test_process(_self_data: *mut core::ffi::c_void, input: i32) -> i32 {
-    //     input * 2
-    // }
-    //
-    // unsafe extern "C" fn test_processor_name(
-    //     _self_data: *mut core::ffi::c_void,
-    // ) -> ffier::FfierBytes {
-    //     ffier::FfierBytes::from_str("test_proc")
-    // }
-    //
-    // unsafe extern "C" fn test_on_notify(_self_data: *mut core::ffi::c_void, code: i32) {
-    //     LAST_NOTIFY_CODE.store(code, Ordering::SeqCst);
-    // }
-    //
-    // unsafe extern "C" fn test_drop(_self_data: *mut core::ffi::c_void) {
-    //     DROP_CALLED.store(true, Ordering::SeqCst);
-    // }
-    //
-    // fn make_vtable() -> ProcessorVtable {
-    //     ProcessorVtable {
-    //         process: test_process,
-    //         name: test_processor_name,
-    //         on_notify: test_on_notify,
-    //         drop: Some(test_drop),
-    //     }
-    // }
-    //
-    // #[test]
-    // fn vtable_dyn_dispatch_process() {
-    //     let mut p = Pipeline::new();
-    //     LAST_NOTIFY_CODE.store(-1, Ordering::SeqCst);
-    //     let vtable = make_vtable();
-    //     let proc = VtableProcessor::new(std::ptr::null_mut(), &vtable);
-    //     p.run(proc, 21);
-    //     assert_eq!(LAST_NOTIFY_CODE.load(Ordering::SeqCst), 42);
-    //     assert_eq!(p.result_count(), 1);
-    //     assert_eq!(p.last_result().unwrap(), 42);
-    // }
-    //
-    // #[test]
-    // fn vtable_drop_callback() {
-    //     DROP_CALLED.store(false, Ordering::SeqCst);
-    //     let mut p = Pipeline::new();
-    //     let vtable = make_vtable();
-    //     let proc = VtableProcessor::new(std::ptr::null_mut(), &vtable);
-    //     p.run(proc, 1);
-    //     assert!(DROP_CALLED.load(Ordering::SeqCst));
-    // }
 
     // ================================================================
     // Free functions with fd types
@@ -785,6 +782,167 @@ mod tests {
 
         let err = event_checked(0).unwrap_err();
         assert!(matches!(err, TestError::InvalidInput()));
+    }
+
+    /// Owned strings and paths the library allocated: dropped through the
+    /// library, or passed back to it.
+    #[test]
+    fn owned_strings_and_paths_round_trip() {
+        init();
+        let longer = str_append(str_owned("plane"), "s");
+        assert_eq!(&*longer, "planes");
+        assert_eq!(longer.to_string(), "planes");
+
+        let path = path_owned("/dev/dri/card0");
+        assert_eq!(&*path, std::path::Path::new("/dev/dri/card0"));
+        assert_eq!(path_owned_len(path_owned("/tmp")), 4);
+    }
+
+    /// A code these bindings do not know (a newer library's variant) lands in
+    /// the catch-all with its code, displayed through the library, and dropped
+    /// without a handle.
+    #[test]
+    fn unknown_error_code_is_preserved() {
+        init();
+        let tag = ::ffier_rt::compose_tag(1, 1);
+        let err = unsafe {
+            TestError::from_ffi(::ffier_rt::ffier_result(tag, 999), core::ptr::null_mut())
+        };
+        match &err {
+            TestError::Fatal(fatal) => assert_eq!(fatal.code(), 999),
+            other => panic!("expected the catch-all, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), "unknown test error error");
+
+        // A recognized payload variant reads its fields through the handle, so
+        // importing one without a handle panics instead of building it.
+        let null_payload = std::panic::catch_unwind(|| unsafe {
+            TestError::from_ffi((u64::from(tag) << 32) | 1, core::ptr::null_mut())
+        });
+        assert!(null_payload.is_err());
+
+        // The catch-all's own code still arrives as itself.
+        match Widget::new().fail_with_opaque(false).unwrap_err() {
+            TestError::Fatal(fatal) => assert_eq!(fatal.code(), 5),
+            other => panic!("expected Fatal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fixed_array_and_value_slice_round_trip() {
+        init();
+
+        // `&[T; N]` lowered to the element pointer, and `&mut` written through.
+        let values = [3, 4];
+        assert_eq!(array_sum_fixed(&values), 7);
+        let mut doubled = [1, 1];
+        array_double_fixed(&mut doubled);
+        assert_eq!(doubled, [2, 2]);
+
+        // Array fields of a value struct, by value both ways.
+        let bundle = array_bundle_make(10, 20);
+        assert_eq!(bundle.values, [10, 20]);
+        assert_eq!(bundle.tag, 7);
+        assert_eq!(bundle.name, [1, 2, 3]);
+        assert_eq!(array_bundle_sum(bundle), 37);
+
+        // A slice of value structs, and a slice element that is itself nested.
+        let events = [
+            event_make(LogLevel::Warn, 11),
+            event_make(LogLevel::Info, 31),
+        ];
+        assert_eq!(slider_event_sequence_sum(&events), 42);
+        let payloads = [
+            EventPayload {
+                code: 5,
+                weight: 1.0,
+            },
+            EventPayload {
+                code: 9,
+                weight: 2.0,
+            },
+        ];
+        assert_eq!(slider_payload_code_sum(&payloads), 14);
+
+        // A slice of a value struct with an array field.
+        let pair = payload_pair_make(5, 9);
+        assert_eq!(pair.count, 2);
+        assert_eq!(payload_pair_sum(&pair), 16);
+
+        // Slices of an enum and of bitflags cross as their integer form.
+        let levels = [LogLevel::Off, LogLevel::Warn, LogLevel::Trace];
+        assert_eq!(count_enabled_levels(&levels), 2);
+        let flags = [Permissions::READ, Permissions::WRITE | Permissions::DELETE];
+        assert_eq!(
+            union_permissions(&flags),
+            Permissions::READ | Permissions::WRITE | Permissions::DELETE
+        );
+    }
+
+    /// A value slice handed to a Rust callback: lowered by the client, lifted
+    /// by the library, lowered again for the vtable slot, lifted by the
+    /// trampoline.
+    #[test]
+    fn value_slice_reaches_a_rust_callback() {
+        init();
+        struct Sum;
+        impl LevelSink for Sum {
+            fn take_levels(&mut self, levels: &[LogLevel]) -> u32 {
+                levels.iter().map(|level| *level as u32).sum()
+            }
+        }
+        assert_eq!(feed_levels(Sum, &[LogLevel::Warn, LogLevel::Trace]), 2 + 5);
+        assert_eq!(feed_levels(Sum, &[]), 0);
+    }
+
+    /// The client's copy of a value struct must be the same layout as the
+    /// library's, which is what lets it be passed and returned by value.
+    #[test]
+    fn value_struct_layout_matches_the_library() {
+        init();
+        use std::mem::{align_of, size_of};
+        assert_eq!(size_of::<ArrayBundle>(), 12);
+        assert_eq!(align_of::<ArrayBundle>(), 4);
+        assert_eq!(size_of::<PayloadPair>(), 20);
+    }
+
+    /// A lifetime-bearing value struct, built by the library and read back
+    /// through a borrow the caller owns.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_round_trip() {
+        init();
+        let bundle = borrowed_fd_bundle_make();
+        assert_eq!(bundle.count, 2);
+        assert_eq!(borrowed_fd_bundle_first(&bundle), 0);
+
+        // `&[T; N]` of a borrow type, through the generated client.
+        use std::os::fd::{AsFd, AsRawFd};
+        let stdin = std::io::stdin();
+        let fds = [stdin.as_fd(); 10];
+        assert_eq!(fd_first(&fds), stdin.as_raw_fd());
+    }
+
+    /// Every position a lifetime-bearing value struct can appear in, through the
+    /// generated client: by value, by slice, and by mutable borrow. Each one
+    /// needs the lifetime erased at the call, because the extern spells it
+    /// `'static`.
+    #[test]
+    #[cfg(unix)]
+    fn lifetime_bearing_value_struct_all_positions() {
+        init();
+        let bundle = borrowed_fd_bundle_make();
+        assert_eq!(borrowed_fd_bundle_count(bundle), 2);
+
+        let bundles = [bundle, bundle];
+        assert_eq!(borrowed_fd_bundle_total(&bundles), 4);
+
+        // Distinct lifetimes, so the borrow of `owned` ends with the call and the
+        // value is readable again. `&'a mut T<'a>` would keep it borrowed for
+        // good, which is a Rust borrow rule rather than an ffier one.
+        let mut owned = borrowed_fd_bundle_make();
+        borrowed_fd_bundle_bump(&mut owned);
+        assert_eq!(owned.count, 3);
     }
 
     #[test]

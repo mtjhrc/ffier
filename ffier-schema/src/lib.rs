@@ -12,16 +12,27 @@
 mod cfg;
 pub use cfg::Cfg;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::BTreeMap;
 
 // ---------------------------------------------------------------------------
 // Top-level library
 // ---------------------------------------------------------------------------
 
+/// Version emitted by the bridge and required by binding generators.
+pub const SCHEMA_VERSION: &str = "0.4.0";
+
+/// Metadata about the schema document.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metadata {
+    pub version: String,
+}
+
 /// Complete description of an ffier library.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Library {
+    pub metadata: Metadata,
     /// FFI prefix (e.g. "ft" → functions are `ft_widget_new`, C types are `FtWidget`).
     pub prefix: String,
     /// Override prefix for primitive types (Str, Bytes, Result, VtableHandle).
@@ -84,7 +95,7 @@ pub enum Blessing {
     BorrowedHandle,
     /// Owned Windows handle (transfers ownership).
     OwnedHandle,
-    /// Builder method return — `void` at C level, `-> Self` in Rust.
+    /// Annotated receiver return. The C ABI omits its success value.
     ReplacesSelf,
     /// Streaming string writer trait (PushStr).
     PushStr,
@@ -255,6 +266,19 @@ pub struct TypeRef {
     /// use this to emit `Box<str>` and the caller must free the value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owned: bool,
+    /// Fixed array length when this reference names `[T; N]`.
+    ///
+    /// Set on a value-struct field, and on the element of a
+    /// [`ParamType::FixedArray`], whose `ref_kind` is then the array's access.
+    /// A field is plain `#[repr(C)]` layout; a parameter crosses as the element
+    /// pointer C's `T a[N]` parameter decays to. Arrays are never returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_len: Option<usize>,
+    /// Set on a trait method's return of `Self::{name}`, an associated type
+    /// of the trait. `type_name` is then the exported trait bounding it, and
+    /// the value crosses as an owned handle of that trait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub associated_type: Option<String>,
 }
 
 /// How a type is accessed at a usage site.
@@ -279,75 +303,66 @@ impl TypeRef {
         }
     }
 
+    /// True when this reference is a fixed-size array.
+    pub fn is_array(&self) -> bool {
+        self.array_len.is_some()
+    }
+
+    /// The element type of a fixed-size array, with no borrow and no length.
+    ///
+    /// `&[T; N]` borrows the whole array rather than each element, and `N`
+    /// belongs to the array rather than to `T`. Both are dropped so what remains
+    /// is the type that actually crosses the ABI, one element at a time.
+    pub fn array_element(&self) -> TypeRef {
+        TypeRef {
+            ref_kind: RefKind::None,
+            ref_lifetime: None,
+            array_len: None,
+            ..self.clone()
+        }
+    }
+
     /// Reconstruct the Rust type syntax from this reference.
     /// E.g. `TypeRef { type: "Widget", ref_kind: Shared, ref_lifetime: Some("a") }` → `&'a Widget`
     /// E.g. `TypeRef { type: "View", type_args: ["a"] }` → `View<'a>`
     pub fn to_rust_type(&self) -> String {
-        let mut s = self.to_rust_type_inner(false);
-        if self.owned {
-            s = format!("Box<{s}>");
-        }
-        if self.optional {
-            s = format!("Option<{s}>");
-        }
-        s
-    }
-
-    fn to_rust_type_inner(&self, use_static: bool) -> String {
-        let mut s = String::new();
-
-        // Reference prefix
-        match self.ref_kind {
-            RefKind::None => {}
-            RefKind::Shared => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-            }
-            RefKind::Mut => {
-                s.push('&');
-                if use_static {
-                    s.push_str("'static ");
-                } else if let Some(lt) = &self.ref_lifetime {
-                    s.push('\'');
-                    s.push_str(lt);
-                    s.push(' ');
-                }
-                s.push_str("mut ");
-            }
-        }
-
-        // Type name
-        s.push_str(&self.type_name);
-
-        // Generic lifetime args
-        if !self.type_args.is_empty() {
-            s.push('<');
-            for (i, arg) in self.type_args.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                if use_static {
-                    s.push_str("'static");
-                } else {
-                    s.push('\'');
-                    s.push_str(arg);
-                }
-            }
-            s.push('>');
-        }
-
-        s
+        self.render(false)
     }
 
     /// Reconstruct with lifetimes erased to `'static` (for extern declarations).
     pub fn to_rust_type_static(&self) -> String {
-        let mut s = self.to_rust_type_inner(true);
+        self.render(true)
+    }
+
+    fn render(&self, use_static: bool) -> String {
+        // An array wraps its whole element, `Option` and `Box` included, and a
+        // borrow belongs to the whole array: `&[Option<T>; N]`, never
+        // `Option<&[T; N]>`. That is what `&[T; N]` means and what the C
+        // parameter `T a[N]` decays from.
+        if let Some(len) = self.array_len {
+            let element = self.array_element().render(use_static);
+            return self.with_ref(format!("[{element}; {len}]"), use_static);
+        }
+        let mut s = match &self.associated_type {
+            Some(name) => format!("Self::{name}"),
+            None => self.type_name.clone(),
+        };
+        if !self.type_args.is_empty() {
+            let args: Vec<String> = self
+                .type_args
+                .iter()
+                .map(|arg| {
+                    if use_static {
+                        "'static".to_string()
+                    } else {
+                        format!("'{arg}")
+                    }
+                })
+                .collect();
+            s = format!("{s}<{}>", args.join(", "));
+        }
+        // The borrow is inside `Option` / `Box`: `Option<&T>`.
+        s = self.with_ref(s, use_static);
         if self.owned {
             s = format!("Box<{s}>");
         }
@@ -355,6 +370,23 @@ impl TypeRef {
             s = format!("Option<{s}>");
         }
         s
+    }
+
+    /// Prefix `ty` with this reference's borrow, if any.
+    fn with_ref(&self, ty: String, use_static: bool) -> String {
+        let lifetime = if use_static {
+            "'static ".to_string()
+        } else {
+            self.ref_lifetime
+                .as_ref()
+                .map(|lt| format!("'{lt} "))
+                .unwrap_or_default()
+        };
+        match self.ref_kind {
+            RefKind::None => ty,
+            RefKind::Shared => format!("&{lifetime}{ty}"),
+            RefKind::Mut => format!("&{lifetime}mut {ty}"),
+        }
     }
 
     /// Convert an owned type to its borrowed equivalent.
@@ -380,6 +412,14 @@ pub struct ValueStruct {
     pub name: String,
     /// Library-prefixed C typedef name.
     pub c_name: String,
+    /// Lifetime parameters in declaration order.
+    ///
+    /// A value struct may borrow: `struct Planes<'a> { fds: [BorrowedFd<'a>; 4] }`
+    /// is a plain `#[repr(C)]` layout, because `BorrowedFd` is
+    /// `#[repr(transparent)]` over `RawFd`. The borrow is a contract on the
+    /// caller, not a wire representation: C sees an `int32_t fds[4]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifetime_params: Vec<String>,
     /// Fields in source declaration order.
     pub fields: Vec<ValueField>,
     /// Conditional compilation predicate gating this type. `None` = unconditional.
@@ -449,10 +489,6 @@ pub struct ExportedType {
     pub name: String,
     /// FFI destroy function name (e.g. `"ft_widget_destroy"`).
     pub destroy_ffi_name: String,
-    /// Whether some by-value `self` method returns `Self`, replacing the
-    /// receiver. When true, every by-value `self` method takes a pointer to
-    /// the handle so the bridge can write the new handle back in place.
-    pub replaces_self_by_value: bool,
     /// Compiler-checked guarantees declared on the inherent export.
     #[serde(default, skip_serializing_if = "ThreadSafety::is_empty")]
     pub thread_safety: ThreadSafety,
@@ -484,7 +520,10 @@ pub struct Method {
     pub params: Vec<Param>,
     pub ret: Return,
     /// C FFI function name (e.g. `"ft_widget_get_count"`, `"ft_fruit_eat"`).
-    pub ffi_name: String,
+    /// `None` for a trait method returning an associated type: its return
+    /// type depends on the implementor, so no trait dispatch function exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffi_name: Option<String>,
     /// Present only for trait definition methods (from `#[ffier::export]` on a trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trait_definition: Option<TraitMethodDefinition>,
@@ -492,6 +531,16 @@ pub struct Method {
     /// `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
+}
+
+impl Method {
+    /// The C function of a method that always has one: a method of an
+    /// exported type or of a trait impl.
+    pub fn required_ffi_name(&self) -> &str {
+        self.ffi_name
+            .as_deref()
+            .unwrap_or_else(|| panic!("method `{}` has no C function", self.name))
+    }
 }
 
 /// Extra fields that only exist on trait *definition* methods
@@ -562,6 +611,19 @@ pub enum ParamType {
         /// Lifetime on the reference, not on the callback value or trait.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_lifetime: Option<String>,
+    },
+    /// Fixed-size array — one Rust `[T; N]`, `&[T; N]` or `&mut [T; N]` param,
+    /// one C param.
+    ///
+    /// The C parameter is declared `T name[N]`, which decays to a plain
+    /// `T*` at the ABI. `element.array_len` is `N` and `element.ref_kind` is the
+    /// access: `None` for an owned array, whose elements are converted one by
+    /// one and move to the callee, `Shared` / `Mut` for a borrowed one,
+    /// reinterpreted in place. Both the declarator and the Rust spelling come
+    /// from `element`.
+    FixedArray {
+        /// The element, carrying the array's length and access.
+        element: TypeRef,
     },
 }
 
@@ -696,17 +758,17 @@ impl Return {
     /// Lower this return to its C ABI shape: the C return value and the
     /// out-parameters appended after the regular params.
     ///
-    /// A returned `Self` that [replaces the receiver](Self::replaces_self) is
-    /// written back through the receiver's handle instead of being returned.
+    /// [Annotated receiver returns](Self::returns_self) carry no success
+    /// value through the C return or an out-parameter.
     pub fn c_abi(
         &self,
         registry: &BTreeMap<String, TypeEntry>,
     ) -> (AbiReturn<'_>, Vec<AbiOutParam>) {
-        let replaces_self = self.replaces_self(registry);
+        let returns_self = self.returns_self(registry);
         match self {
             Return::Void | Return::Never => (AbiReturn::Void, vec![]),
             Return::ResultNeverOk { .. } => (AbiReturn::FfierResult, vec![AbiOutParam::ErrOut]),
-            Return::Value(_) if replaces_self => (AbiReturn::Void, vec![]),
+            Return::Value(_) if returns_self => (AbiReturn::Void, vec![]),
             Return::Value(tr) => (AbiReturn::Value(tr), vec![]),
             // The schema marks inline optional values `optional`, but the
             // out-param holds a bare `T`.
@@ -722,7 +784,7 @@ impl Return {
                 }
                 CResultConvention::OutParam => {
                     let mut out = Vec::new();
-                    if let Some(tr) = ok.as_ref().filter(|_| !replaces_self) {
+                    if let Some(tr) = ok.as_ref().filter(|_| !returns_self) {
                         out.push(AbiOutParam::Result(tr.clone()));
                     }
                     out.push(AbiOutParam::ErrOut);
@@ -751,34 +813,46 @@ impl Return {
         matches!(self, Return::Result { .. } | Return::ResultNeverOk { .. })
     }
 
-    /// True if this returns `Self` (`-> Self` or `-> Result<Self, E>`) that
-    /// replaces the receiver, detected via `Blessing::ReplacesSelf` in the
-    /// type registry. The new value is written back through the receiver's
-    /// handle rather than returned at the C level.
+    fn returned_self(&self, registry: &BTreeMap<String, TypeEntry>) -> Option<&TypeRef> {
+        let ty = match self {
+            Return::Value(ty) | Return::Result { ok: Some(ty), .. } => ty,
+            _ => return None,
+        };
+        is_replaces_self(&ty.type_name, registry).then_some(ty)
+    }
+
+    /// True for a return marked by `Blessing::ReplacesSelf`.
+    pub fn returns_self(&self, registry: &BTreeMap<String, TypeEntry>) -> bool {
+        self.returned_self(registry).is_some()
+    }
+
+    /// True if the bridge writes a new owned receiver to the caller's handle slot.
     pub fn replaces_self(&self, registry: &BTreeMap<String, TypeEntry>) -> bool {
-        match self {
-            Return::Value(tr) => is_replaces_self(&tr.type_name, registry),
-            Return::Result { ok: Some(tr), .. } => is_replaces_self(&tr.type_name, registry),
-            _ => false,
-        }
+        self.returned_self(registry)
+            .is_some_and(|ty| ty.ref_kind == RefKind::None)
     }
 
     /// Reconstruct the Rust return type syntax.
-    /// Types with `Blessing::ReplacesSelf` in the registry render as `Self`.
+    /// Receiver returns render as `Self` with their reference kind and lifetime.
     pub fn to_rust_type(&self, registry: &BTreeMap<String, TypeEntry>) -> String {
+        let rust_type = |ty: &TypeRef| {
+            if ty.ref_kind == RefKind::None && is_replaces_self(&ty.type_name, registry) {
+                SELF_TYPE.to_string()
+            } else {
+                ty.to_rust_type()
+            }
+        };
         match self {
             Return::Void => "()".to_string(),
             Return::Never => "!".to_string(),
             Return::ResultNeverOk { err_type } => {
                 format!("Result<core::convert::Infallible, {err_type}>")
             }
-            Return::Value(tr) if is_replaces_self(&tr.type_name, registry) => "Self".to_string(),
-            Return::Value(tr) => tr.to_rust_type(),
+            Return::Value(tr) => rust_type(tr),
             Return::OptionalValue(tr) => format!("Option<{}>", tr.to_rust_type()),
             Return::Result { ok, err_type, .. } => {
                 let ok_str = match ok {
-                    Some(tr) if is_replaces_self(&tr.type_name, registry) => "Self".to_string(),
-                    Some(tr) => tr.to_rust_type(),
+                    Some(tr) => rust_type(tr),
                     None => "()".to_string(),
                 };
                 format!("Result<{ok_str}, {err_type}>")
@@ -812,6 +886,10 @@ pub struct ErrorVariant {
     pub message: String,
     /// Native declaration shape, including opaque field positions.
     pub data: ErrorVariantData,
+    /// The catch-all that generated clients map unrecognized codes to. Its
+    /// fields are all opaque. At most one variant of an error sets this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
 }
 
 /// Distinguishes `Variant` from `Variant(...)`, including `Variant()`.
@@ -932,6 +1010,9 @@ pub struct ImplementableTrait {
     /// implementations and foreign callers must uphold these guarantees.
     #[serde(default, skip_serializing_if = "ThreadSafety::is_empty")]
     pub thread_safety: ThreadSafety,
+    /// Associated types, which methods may return as `Self::{name}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<AssociatedType>,
     pub methods: Vec<Method>,
     /// Number of methods that belong to this trait (not supertrait methods).
     pub own_method_count: usize,
@@ -942,6 +1023,23 @@ pub struct ImplementableTrait {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_vtable: bool,
     /// Conditional compilation predicate gating this trait. `None` = unconditional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<Cfg>,
+}
+
+/// An associated type of an exported trait.
+///
+/// A C implementation returns it as an owned handle of `bound`, made with
+/// `{prefix}_vtable_handle_new` and the bound trait's type tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssociatedType {
+    pub name: String,
+    /// The exported trait the type implements — key into `type_registry`.
+    pub bound: String,
+    /// The type is declared `'static`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_static: bool,
+    /// Conditional compilation predicate gating this type. `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
 }
@@ -966,8 +1064,22 @@ pub struct TraitImpl {
     /// Lifetime args on the struct.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub struct_lifetime_args: Vec<String>,
+    /// The type the impl gives each associated type of the trait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_types: Vec<AssociatedTypeBinding>,
     pub methods: Vec<Method>,
     /// Conditional compilation predicate gating this trait impl. `None` = unconditional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<Cfg>,
+}
+
+/// `type {name} = {type_ref};` in an exported trait impl.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssociatedTypeBinding {
+    pub name: String,
+    #[serde(flatten)]
+    pub type_ref: TypeRef,
+    /// Conditional compilation predicate gating this binding. `None` = unconditional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cfg: Option<Cfg>,
 }
@@ -981,6 +1093,18 @@ fn is_ref_none(v: &RefKind) -> bool {
 }
 
 impl Library {
+    /// Require the schema version supported by the generators.
+    pub fn validate_version(&self) -> Result<(), String> {
+        if self.metadata.version == SCHEMA_VERSION {
+            Ok(())
+        } else {
+            Err(format!(
+                "unsupported ffier schema version {:?} (expected {SCHEMA_VERSION})",
+                self.metadata.version,
+            ))
+        }
+    }
+
     /// The effective prefix for primitive types (Str, Bytes, Result, etc.).
     /// Falls back to the library prefix if not explicitly set.
     pub fn primitives_prefix(&self) -> &str {
@@ -993,6 +1117,7 @@ impl Library {
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let lib: Self = serde_json::from_str(json)?;
+        lib.validate_version().map_err(serde_json::Error::custom)?;
         for (name, entry) in &lib.type_registry {
             for (index, lifetime) in entry.lifetime_params.iter().enumerate() {
                 if entry.lifetime_params[..index]
@@ -1025,11 +1150,19 @@ impl Library {
     /// Panics if the type is not in the registry or if the alias chain
     /// exceeds 16 hops (indicates a cycle).
     pub fn c_type_of(&self, name: &str) -> &str {
+        Self::c_type_of_entry(&self.type_registry, name)
+    }
+
+    /// [`c_type_of`](Self::c_type_of) against a bare registry, so callers that
+    /// are still building the library can resolve a C type.
+    pub fn c_type_of_entry<'a>(
+        type_registry: &'a BTreeMap<String, TypeEntry>,
+        name: &str,
+    ) -> &'a str {
         const MAX_DEPTH: usize = 16;
         let mut current = name;
         for _ in 0..MAX_DEPTH {
-            let entry = self
-                .type_registry
+            let entry = type_registry
                 .get(current)
                 .unwrap_or_else(|| panic!("type `{current}` not found in type_registry"));
             match &entry.kind {
@@ -1051,6 +1184,38 @@ impl Library {
         panic!("alias chain for `{name}` exceeds {MAX_DEPTH} hops — probable cycle");
     }
 
+    /// The value structs, each after the value structs its fields hold, so
+    /// a declaration in that order names only structs already declared.
+    pub fn value_structs_in_dependency_order(&self) -> Vec<&ValueStruct> {
+        fn visit<'a>(
+            value: &'a ValueStruct,
+            lib: &'a Library,
+            visiting: &mut std::collections::HashSet<&'a str>,
+            ordered: &mut Vec<&'a ValueStruct>,
+        ) {
+            if ordered.iter().any(|done| done.name == value.name)
+                || !visiting.insert(value.name.as_str())
+            {
+                return;
+            }
+            for field in &value.fields {
+                if lib.is_value_struct(&field.type_ref.type_name)
+                    && let Some(dependency) = (lib.value_structs.iter())
+                        .find(|candidate| candidate.name == field.type_ref.type_name)
+                {
+                    visit(dependency, lib, visiting, ordered);
+                }
+            }
+            visiting.remove(value.name.as_str());
+            ordered.push(value);
+        }
+        let mut ordered = Vec::new();
+        for value in &self.value_structs {
+            visit(value, self, &mut Default::default(), &mut ordered);
+        }
+        ordered
+    }
+
     /// True when `name` is a fixed-layout value struct.
     pub fn is_value_struct(&self, name: &str) -> bool {
         self.type_entry(name)
@@ -1060,6 +1225,11 @@ impl Library {
     /// Resolve the C type at a usage site. References to value structs become
     /// typed pointers to the `#[repr(C)]` layout; other types keep their
     /// registry spelling, because handles are already pointers.
+    ///
+    /// A fixed-size array resolves to its element type, which is what an
+    /// array lowers to at the ABI: a C parameter `T a[N]` is a `T*`, and a
+    /// field's `[N]` suffix is added by the header generator, which knows the
+    /// declarator name.
     pub fn c_type_of_ref(&self, type_ref: &TypeRef) -> String {
         let base = self.c_type_of(&type_ref.type_name);
         if type_ref.ref_kind == RefKind::Mut
@@ -1082,6 +1252,48 @@ impl Library {
         }
     }
 
+    /// A value-struct field declarator: `T name` or `T name[N]`.
+    ///
+    /// A field cannot be a reference, so the only modifier it can carry is a
+    /// fixed array length, and C puts that on the declarator rather than on the
+    /// type.
+    pub fn c_field_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        let base = self.c_type_of_ref(type_ref);
+        match type_ref.array_len {
+            Some(len) => format!("{base} {name}[{len}]"),
+            None => format!("{base} {name}"),
+        }
+    }
+
+    /// A parameter declarator: `T name`, or `T name[N]` for a fixed-size array.
+    ///
+    /// `T name[N]` and `T* name` are the same ABI; the length documents how
+    /// many elements the callee reads. C99's `[static N]` would also let the
+    /// compiler check it, but MSVC and C++ reject that spelling.
+    pub fn c_param_declarator(&self, type_ref: &TypeRef, name: &str) -> String {
+        match type_ref.array_len {
+            Some(len) => {
+                // The element crosses by value, so the array is spelled from
+                // the element alone. Only a mutable borrow lets the callee
+                // write the caller's array; otherwise `const` qualifies the
+                // element itself, so the parameter decays to a pointer to
+                // constant elements: `const int x[N]`, but `void* const x[N]`
+                // for a pointer element.
+                let element = type_ref.array_element();
+                let base = self.c_type_of_ref(&element);
+                let base = match type_ref.ref_kind {
+                    RefKind::Mut => base,
+                    RefKind::None | RefKind::Shared if base.ends_with('*') => {
+                        format!("{base} const")
+                    }
+                    RefKind::None | RefKind::Shared => format!("const {base}"),
+                };
+                format!("{base} {name}[{len}]")
+            }
+            None => format!("{} {name}", self.c_type_of_ref(type_ref)),
+        }
+    }
+
     /// Collect all type names referenced by methods, params, returns, errors,
     /// enums, and aliases in this library. Used to prune unreferenced types.
     pub fn referenced_types(&self) -> std::collections::HashSet<&str> {
@@ -1097,6 +1309,9 @@ impl Library {
                         refs.insert(&tr.type_name);
                     }
                     ParamType::Slice { element, .. } => {
+                        refs.insert(&element.type_name);
+                    }
+                    ParamType::FixedArray { element, .. } => {
                         refs.insert(&element.type_name);
                     }
                     ParamType::ImplTrait { trait_name, .. } => {
@@ -1167,55 +1382,39 @@ impl Library {
         }
         for tr in &self.traits {
             refs.insert(tr.name.as_str());
+            refs.extend(tr.associated_types.iter().map(|a| a.bound.as_str()));
             collect_from_methods(&tr.methods, &mut refs);
         }
         for ti in &self.trait_impls {
             refs.insert(ti.trait_name.as_str());
             refs.insert(ti.struct_name.as_str());
+            refs.extend(
+                ti.associated_types
+                    .iter()
+                    .map(|a| a.type_ref.type_name.as_str()),
+            );
             collect_from_methods(&ti.methods, &mut refs);
         }
 
-        // Collect all methods for implicit framework type detection.
-        let all_methods = || {
-            self.exported_types
-                .iter()
-                .flat_map(|t| t.methods.iter())
-                .chain(self.traits.iter().flat_map(|t| t.methods.iter()))
-                .chain(self.trait_impls.iter().flat_map(|t| t.methods.iter()))
-        };
-
-        let has_result = all_methods().any(|m| m.ret.is_fallible())
+        let has_result = self
+            .exported_types
+            .iter()
+            .flat_map(|t| &t.methods)
+            .chain(self.traits.iter().flat_map(|t| &t.methods))
+            .chain(self.trait_impls.iter().flat_map(|t| &t.methods))
+            .any(|m| m.ret.is_fallible())
             || self.free_functions.iter().any(|f| f.ret.is_fallible());
 
-        let has_impl_trait = all_methods().any(|m| {
-            m.params
-                .iter()
-                .any(|p| matches!(p.param_type, ParamType::ImplTrait { .. }))
-        }) || self.free_functions.iter().any(|f| {
-            f.params
-                .iter()
-                .any(|p| matches!(p.param_type, ParamType::ImplTrait { .. }))
-        });
-
-        // If any Result-returning method exists, the error trait and result
-        // framework type are implicitly referenced.
-        if has_result {
-            for (name, entry) in &self.type_registry {
-                if matches!(
-                    entry.bless,
-                    Some(Blessing::Result) | Some(Blessing::ErrorTrait)
-                ) {
-                    refs.insert(name.as_str());
-                }
-            }
-        }
-
-        // If any impl Trait param exists, the vtable handle is implicitly referenced.
-        if has_impl_trait {
-            for (name, entry) in &self.type_registry {
-                if entry.bless == Some(Blessing::VtableHandle) {
-                    refs.insert(name.as_str());
-                }
+        // Every library exports `{prefix}_vtable_handle_new`, `{prefix}_str_free`
+        // and the result utilities, which name these types; a fallible function
+        // also reports through the error trait.
+        for (name, entry) in &self.type_registry {
+            let always = matches!(
+                entry.bless,
+                Some(Blessing::Object | Blessing::VtableHandle | Blessing::Str | Blessing::Result)
+            );
+            if always || (has_result && entry.bless == Some(Blessing::ErrorTrait)) {
+                refs.insert(name.as_str());
             }
         }
 
@@ -1246,9 +1445,8 @@ impl Library {
             .into_iter()
             .map(|s| s.to_string())
             .collect();
-        self.type_registry.retain(|name, entry| {
-            refs.contains(name.as_str()) || entry.bless == Some(Blessing::Object)
-        });
+        self.type_registry
+            .retain(|name, _| refs.contains(name.as_str()));
     }
 
     /// Find the unique type with the given blessing.
@@ -1273,6 +1471,7 @@ mod lifetime_tests {
 
     fn library_with_lifetimes(params: Value) -> Result<Library, serde_json::Error> {
         Library::from_json(&json!({
+            "metadata": {"version": SCHEMA_VERSION},
             "prefix": "test", "exported_types": [], "errors": [], "traits": [], "trait_impls": [],
             "type_registry": {"Opaque": {
                 "kind": {"handle": {"c_name": "Opaque"}}, "type_tag": 1, "lifetime_params": params
@@ -1317,6 +1516,7 @@ mod lifetime_tests {
     fn mutable_byte_references_select_the_writable_c_type() {
         let library = Library::from_json(
             &json!({
+                "metadata": {"version": SCHEMA_VERSION},
                 "prefix": "test", "exported_types": [], "errors": [], "traits": [], "trait_impls": [],
                 "type_registry": {
                     "[u8]": {"kind": {"bytes": {"c_name": "TestBytes"}}, "bless": "bytes"},
@@ -1334,6 +1534,8 @@ mod lifetime_tests {
             type_args: vec![],
             optional: false,
             owned: false,
+            array_len: None,
+            associated_type: None,
         };
 
         // Only the type blessed as bytes has a writable C typedef next to it.
