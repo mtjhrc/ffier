@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0
+
 ### Breaking changes
 
 - Generated JSON schemas require `metadata.version` set to `"0.4.0"`. Both
