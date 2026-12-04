@@ -127,11 +127,13 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
                 let trait_reexport = format_ident!("__ffier_reexport_trait_{last_ident}");
 
                 if is_external {
-                    // Trait reexport — unconditional (chain needs it).
-                    reexport_invocations.push(quote! {
-                        #[doc(hidden)]
-                        pub use #path as #trait_reexport;
-                    });
+                    reexport_invocations.push(maybe_cfg_wrap(
+                        cfg,
+                        quote! {
+                            #[doc(hidden)]
+                            pub use #path as #trait_reexport;
+                        },
+                    ));
 
                     // Helper module re-export — cfg-gated (only exists when feature is on).
                     let trait_snake = camel_to_snake(&last_ident.to_string());
