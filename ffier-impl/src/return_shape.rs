@@ -91,12 +91,12 @@ pub(crate) fn classify_return<'a>(
     match ret {
         MetaReturn::Void => ReturnShape::Void,
         MetaReturn::Never => ReturnShape::Never,
-        MetaReturn::ResultNeverOk { err_ident } => ReturnShape::ResultNeverOk { err_ident },
+        MetaReturn::ResultNeverOk { err_ident, .. } => ReturnShape::ResultNeverOk { err_ident },
         MetaReturn::Value(tp) => match optional_value_inner(tp) {
             Some(inner) => ReturnShape::OptionalValue { tp, inner },
             None => ReturnShape::Value { tp },
         },
-        MetaReturn::Result { ok, err_ident } => {
+        MetaReturn::Result { ok, err_ident, .. } => {
             let conv = match ok {
                 None => ResultConv::OutParam,
                 Some(tp) => {

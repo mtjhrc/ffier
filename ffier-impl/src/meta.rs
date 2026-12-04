@@ -362,11 +362,15 @@ pub enum MetaReturn {
     Never,
     ResultNeverOk {
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
     Value(MetaTypePair),
     Result {
         ok: Option<MetaTypePair>,
         err_ident: String,
+        /// The error type's bridge tokens, checked against the registered error.
+        err_type: TokenStream,
     },
 }
 
@@ -1112,7 +1116,13 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
-                Ok(MetaReturn::ResultNeverOk { err_ident })
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(MetaReturn::ResultNeverOk {
+                    err_ident,
+                    err_type,
+                })
             }
             "value" => {
                 let content;
@@ -1140,8 +1150,15 @@ impl syn::parse::Parse for MetaReturn {
                 expect_key(&content, "err_ident")?;
                 let err_ident = parse_string(&content)?;
                 parse_comma(&content)?;
+                expect_key(&content, "err_type")?;
+                let err_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
 
-                Ok(MetaReturn::Result { ok, err_ident })
+                Ok(MetaReturn::Result {
+                    ok,
+                    err_ident,
+                    err_type,
+                })
             }
             other => Err(syn::Error::new(
                 kind.span(),
