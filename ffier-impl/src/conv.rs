@@ -91,20 +91,32 @@ impl Leaf {
                 exprs: vec![lift_value(tok, raw)],
             },
             // A foreign handle is lent for the call: wrap it in its client
-            // wrapper without taking ownership.
-            LeafKind::ForeignRef { target, mutable } => {
+            // wrapper without taking ownership. The `&mut` slot aborts after
+            // the call if the callee replaced the wrapper.
+            LeafKind::ForeignRef {
+                target,
+                mutable: true,
+            } => {
                 let binding = format_ident!("__{name}_foreign");
-                let (mutability, borrow) = if *mutable {
-                    (quote! { mut }, quote! { &mut * })
-                } else {
-                    (quote! {}, quote! { &* })
-                };
                 Converted {
                     pre: vec![quote! {
-                        let #mutability #binding = core::mem::ManuallyDrop::new(
+                        let mut #binding =
+                            ffier::FfierForeignMutSlot::<#tok, #target>::new(#raw);
+                    }],
+                    exprs: vec![quote! { #binding.get() }],
+                }
+            }
+            LeafKind::ForeignRef {
+                target,
+                mutable: false,
+            } => {
+                let binding = format_ident!("__{name}_foreign");
+                Converted {
+                    pre: vec![quote! {
+                        let #binding = core::mem::ManuallyDrop::new(
                             <#target as ffier::ClientHandle<#tok>>::from_raw(#raw));
                     }],
-                    exprs: vec![quote! { #borrow #binding }],
+                    exprs: vec![quote! { &*#binding }],
                 }
             }
         }
