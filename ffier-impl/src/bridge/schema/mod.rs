@@ -12,9 +12,11 @@ use crate::meta::{
     MetaParamKind, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
 };
 
+mod checks;
 mod convert;
 mod types;
 
+pub(super) use checks::TypeChecks;
 use convert::{
     convert_bitflags, convert_enum, convert_error, convert_exportable, convert_free_fn,
     convert_implementable, convert_trait_impl, convert_value_struct,
