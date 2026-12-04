@@ -16,6 +16,8 @@ ffier::library_definition!(
     library_tag = 3,
     #[cfg(feature = "a_feature")]
     Widget = 1,
+    #[cfg(feature = "a_feature")]
+    trait conditional_facade::Backend = 2,
     enum Mode,
 );
 
