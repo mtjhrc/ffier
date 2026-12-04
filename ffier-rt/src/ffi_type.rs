@@ -12,6 +12,8 @@
 //! which types are built-in.
 
 use core::ffi::c_void;
+use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
 use std::path::Path;
 
 use crate::{FfierBytes, FfierMutBytes, ffier_handle_borrow, ffier_handle_borrow_mut};
@@ -72,6 +74,45 @@ pub trait ClientHandle<Tok>: FfiHandle<Tok> + Sized {
     /// The handle must be valid, uniquely owned, and valid for every
     /// lifetime of `Self`.
     unsafe fn from_raw(handle: *mut c_void) -> Self;
+}
+
+/// A `&mut` foreign handle argument, lent to the callee for one call.
+///
+/// C keeps the handle after the call. A callee that replaces the wrapper
+/// (`*item = ..`, `mem::swap`) destroys that handle, and the replacement
+/// cannot reach C. Dropping the slot then panics, which aborts at the C
+/// boundary before the caller sees the freed handle.
+#[doc(hidden)]
+pub struct FfierForeignMutSlot<Tok, T: ClientHandle<Tok>> {
+    handle: ManuallyDrop<T>,
+    original: *mut c_void,
+    _tok: PhantomData<fn() -> Tok>,
+}
+
+impl<Tok, T: ClientHandle<Tok>> FfierForeignMutSlot<Tok, T> {
+    /// # Safety
+    /// As [`ClientHandle::from_raw`]. The slot never destroys the handle.
+    pub unsafe fn new(handle: *mut c_void) -> Self {
+        Self {
+            handle: ManuallyDrop::new(unsafe { T::from_raw(handle) }),
+            original: handle,
+            _tok: PhantomData,
+        }
+    }
+
+    pub fn get(&mut self) -> &mut T {
+        &mut self.handle
+    }
+}
+
+impl<Tok, T: ClientHandle<Tok>> Drop for FfierForeignMutSlot<Tok, T> {
+    fn drop(&mut self) {
+        assert!(
+            self.handle.as_handle() == self.original,
+            "ffier: the callee replaced a `&mut` foreign handle argument; C passes \
+             the handle itself, so the replacement cannot reach the caller"
+        );
+    }
 }
 
 /// Error payload access for an exported error type.

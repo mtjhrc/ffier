@@ -29,6 +29,8 @@
 - `&self -> Self`, `&mut self -> Self` and `&self -> Result<Self, E>` return
   a new handle; they used to drop it.
 - The bridge checks that each type the schema names is the type it uses.
+- A callee replacing a `&mut` foreign handle argument aborts instead of
+  leaving the caller with a freed handle.
 
 ## 0.3.1
 
