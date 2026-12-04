@@ -110,10 +110,27 @@ impl TypeChecks {
             MetaReturn::Value(tp) | MetaReturn::Result { ok: Some(tp), .. } => Some(tp),
             _ => None,
         };
+        // The status a `Result` returns is packed from the registered error the
+        // schema names, so the returned error must be that type.
+        let err = match &method.ret {
+            MetaReturn::Result {
+                err_ident,
+                err_type,
+                ..
+            }
+            | MetaReturn::ResultNeverOk {
+                err_ident,
+                err_type,
+            } => self
+                .declared_type(err_ident)
+                .map(|expected| crate::c_abi::assert_same_type(err_type, &expected)),
+            _ => None,
+        };
         let assertions: TokenStream = params
             .chain(ret)
             .filter(|tp| tp.foreign_crate.is_none())
             .filter_map(|tp| self.assert_type(&tp.rust_type, &tp.bridge_type))
+            .chain(err)
             .collect();
         let cfg = method.cfg_attr();
         (!assertions.is_empty()).then(|| quote! { #cfg const _: () = { #assertions }; })
