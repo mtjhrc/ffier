@@ -394,6 +394,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
                         &local_token,
                     ),
                     type_checks.method(m),
+                    crate::c_abi::assert_foreign_method(m),
                 ]
                 .into_iter()
                 .flatten()
