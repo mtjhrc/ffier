@@ -535,6 +535,9 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             if let Some(err) = check_tag(meta.type_tag, &name, &format!("{name} = N")) {
                 return err;
             }
+            if let Some(assertion) = type_checks.error(&meta) {
+                type_assertions.push(assertion);
+            }
         }
 
         for item in &exportables {

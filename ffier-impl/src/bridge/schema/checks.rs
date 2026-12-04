@@ -7,8 +7,8 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
 use crate::meta::{
-    MetaBitflags, MetaEnum, MetaError, MetaExportable, MetaMethod, MetaParamKind, MetaReturn,
-    MetaValueField, MetaValueStruct, peek_meta_tag,
+    MetaBitflags, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData, MetaExportable,
+    MetaMethod, MetaParamKind, MetaReturn, MetaValueField, MetaValueStruct, peek_meta_tag,
 };
 use crate::types::PRIMITIVES;
 
@@ -117,6 +117,28 @@ impl TypeChecks {
             .collect();
         let cfg = method.cfg_attr();
         (!assertions.is_empty()).then(|| quote! { #cfg const _: () = { #assertions }; })
+    }
+
+    /// Every marshalled error payload field: the client reads each one as the
+    /// type the schema names, so it must be the type the getter writes.
+    pub(in crate::bridge) fn error(&self, error: &MetaError) -> Option<TokenStream> {
+        let assertions: TokenStream = error
+            .variants
+            .iter()
+            .filter_map(|variant| match &variant.data {
+                MetaErrorVariantData::Tuple(fields) => Some(fields),
+                MetaErrorVariantData::Fieldless => None,
+            })
+            .flatten()
+            .filter_map(|field| match field {
+                MetaErrorField::Typed {
+                    rust_type,
+                    bridge_type,
+                } => self.assert_type(rust_type, bridge_type),
+                MetaErrorField::Opaque => None,
+            })
+            .collect();
+        (!assertions.is_empty()).then(|| quote! { const _: () = { #assertions }; })
     }
 
     pub(in crate::bridge) fn field(&self, field: &MetaValueField) -> Option<TokenStream> {

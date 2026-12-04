@@ -150,11 +150,11 @@ pub(super) fn convert_error(
                             .iter()
                             .map(|field| {
                                 Ok(match field {
-                                    MetaErrorField::Typed(tokens) => {
-                                        ffier_schema::ErrorField::Typed(
-                                            r.type_ref_from_tokens(tokens)?,
-                                        )
-                                    }
+                                    MetaErrorField::Typed {
+                                        rust_type: tokens, ..
+                                    } => ffier_schema::ErrorField::Typed(
+                                        r.type_ref_from_tokens(tokens)?,
+                                    ),
                                     MetaErrorField::Opaque => ffier_schema::ErrorField::Opaque,
                                 })
                             })
