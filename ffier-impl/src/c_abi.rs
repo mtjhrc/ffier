@@ -33,6 +33,14 @@ pub(crate) fn token_for(tp: &MetaTypePair, local_token: &TokenStream) -> TokenSt
     }
 }
 
+/// Require exact type identity, including invariance in any embedded lifetimes.
+pub(crate) fn assert_same_type(actual: &TokenStream, expected: &TokenStream) -> TokenStream {
+    quote! {
+        let _: ::core::marker::PhantomData<fn(#expected) -> #expected> =
+            ::core::marker::PhantomData::<fn(#actual) -> #actual>;
+    }
+}
+
 /// `<T as FfiType<Tok>>::CRepr` for a bridge type.
 fn c_repr(ty: &TokenStream, tok: &TokenStream) -> TokenStream {
     quote! { <#ty as ffier::FfiType<#tok>>::CRepr }
