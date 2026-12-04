@@ -7,6 +7,7 @@ use quote::{ToTokens, format_ident, quote};
 use syn::{Data, DeriveInput, LitStr, parse_macro_input};
 
 use crate::MACRO_COUNTER;
+use crate::alias::AliasContext;
 use crate::attrs::extract_ffier_attr;
 use crate::meta::{MetaErrorField, MetaErrorVariantData, camel_to_snake, camel_to_upper_snake};
 use crate::reexport::reexport_helpers;
@@ -43,6 +44,12 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
             .into();
         }
     }
+
+    // Field types are aliased at the definition site, so the bridge can check
+    // that the schema's name for each one is the type the payload getter writes.
+    let error_snake = camel_to_snake(&name.to_string());
+    let helper_mod_name = format_ident!("_ffier_{error_snake}");
+    let mut ctx = AliasContext::new(helper_mod_name.clone());
 
     let mut code_arms = Vec::new();
     let mut message_arms = Vec::new();
@@ -93,7 +100,7 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
                 let fields = match fields
                     .unnamed
                     .iter()
-                    .map(|field| parse_ffier_error_field(field, attrs.opaque))
+                    .map(|field| parse_ffier_error_field(field, attrs.opaque, &mut ctx))
                     .collect::<syn::Result<Vec<_>>>()
                 {
                     Ok(fields) => fields,
@@ -116,7 +123,10 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
                             #index => panic!("{}::{} field {} is opaque", stringify!(#name), stringify!(#var_ident), index)
                         });
                     }
-                    MetaErrorField::Typed(field_ty) => {
+                    MetaErrorField::Typed {
+                        rust_type: field_ty,
+                        ..
+                    } => {
                         let bound = quote! { #field_ty: ffier::FfiBorrow<__Tok> };
                         if !payload_bounds
                             .iter()
@@ -170,13 +180,12 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
     );
     let unknown_lit = proc_macro2::Literal::byte_string(unknown_msg.as_bytes());
 
-    let error_snake = camel_to_snake(&name.to_string());
+    let local_type_aliases = ctx.local_type_aliases();
     let counter = MACRO_COUNTER.fetch_add(1, Ordering::SeqCst);
     let internal_macro_name = format_ident!("__ffier_internal_{error_snake}_{counter}");
     let meta_alias_name = format_ident!("__ffier_meta_{name}");
 
     let error_path = quote! { $crate::#name };
-    let helper_mod_name = format_ident!("_ffier_{error_snake}");
 
     let error_impl_helper = format_ident!("_ffier_impl_error_for_{error_snake}");
     let error_impl_meta = format_ident!("__ffier_meta_Error_for_{name}");
@@ -196,7 +205,9 @@ pub(crate) fn derive_ffi_error(input: TokenStream) -> TokenStream {
         #reexport_bundle
 
         #[doc(hidden)]
-        pub mod #helper_mod_name {}
+        pub mod #helper_mod_name {
+            #(#local_type_aliases)*
+        }
 
         impl ffier::FfiError for #name {
             fn code(&self) -> u32 {
@@ -291,26 +302,32 @@ pub(crate) struct FfierVariantAttrs {
 pub(crate) fn parse_ffier_error_field(
     field: &syn::Field,
     variant_opaque: bool,
+    ctx: &mut AliasContext,
 ) -> syn::Result<MetaErrorField> {
-    let mut result = if variant_opaque {
-        MetaErrorField::Opaque
-    } else {
-        MetaErrorField::Typed(field.ty.to_token_stream())
-    };
+    let mut opaque = variant_opaque;
     for raw_attr in &field.attrs {
         let Some(attr) = extract_ffier_attr(raw_attr) else {
             continue;
         };
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("opaque") {
-                result = MetaErrorField::Opaque;
+                opaque = true;
                 Ok(())
             } else {
                 Err(meta.error("expected `opaque`"))
             }
         })?;
     }
-    Ok(result)
+    // Only a marshalled field gets a definition-site alias: an opaque one may
+    // have any type, including ones an alias cannot name.
+    Ok(if opaque {
+        MetaErrorField::Opaque
+    } else {
+        MetaErrorField::Typed {
+            rust_type: field.ty.to_token_stream(),
+            bridge_type: ctx.bridge_tokens(&field.ty),
+        }
+    })
 }
 
 pub(crate) fn parse_ffier_variant_attrs(

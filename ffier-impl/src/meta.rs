@@ -402,7 +402,12 @@ pub enum MetaErrorVariantData {
 }
 
 pub enum MetaErrorField {
-    Typed(TokenStream),
+    /// A marshalled field: its type as written, and the definition-site alias
+    /// the bridge uses to check that the schema names the same type.
+    Typed {
+        rust_type: TokenStream,
+        bridge_type: TokenStream,
+    },
     Opaque,
 }
 
@@ -418,7 +423,10 @@ impl ToTokens for MetaErrorVariantData {
 impl ToTokens for MetaErrorField {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         tokens.extend(match self {
-            Self::Typed(ty) => quote! { typed(#ty) },
+            Self::Typed {
+                rust_type,
+                bridge_type,
+            } => quote! { typed(rust_type = (#rust_type), bridge_type = (#bridge_type),) },
             Self::Opaque => quote! { opaque },
         });
     }
@@ -1229,7 +1237,20 @@ impl syn::parse::Parse for MetaErrorField {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let kind: Ident = input.parse()?;
         match kind.to_string().as_str() {
-            "typed" => Ok(Self::Typed(parse_parenthesized_tokens(input)?)),
+            "typed" => {
+                let content;
+                syn::parenthesized!(content in input);
+                expect_key(&content, "rust_type")?;
+                let rust_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                expect_key(&content, "bridge_type")?;
+                let bridge_type = parse_parenthesized_tokens(&content)?;
+                parse_comma(&content)?;
+                Ok(Self::Typed {
+                    rust_type,
+                    bridge_type,
+                })
+            }
             "opaque" => Ok(Self::Opaque),
             _ => Err(syn::Error::new(kind.span(), "expected `typed` or `opaque`")),
         }
