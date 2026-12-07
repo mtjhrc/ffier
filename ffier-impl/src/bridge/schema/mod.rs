@@ -8,8 +8,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use syn::spanned::Spanned;
 
 use crate::meta::{
-    MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable, MetaParamKind,
-    MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
+    MetaConst, MetaEnum, MetaError, MetaExportable, MetaFreeFunction, MetaImplementable,
+    MetaParamKind, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
 };
 
 mod checks;
@@ -18,8 +18,8 @@ mod types;
 
 pub(super) use checks::TypeChecks;
 use convert::{
-    convert_enum, convert_error, convert_exportable, convert_free_fn, convert_implementable,
-    convert_trait_impl, convert_value_struct,
+    convert_const, convert_enum, convert_error, convert_exportable, convert_free_fn,
+    convert_implementable, convert_trait_impl, convert_value_struct,
 };
 use types::CTypeResolver;
 
@@ -38,6 +38,7 @@ pub(super) fn emit_json(
     enum_constants: &[TokenStream2],
     bitflags_constants: &[TokenStream2],
     value_structs: &[TokenStream2],
+    constants: &[TokenStream2],
     free_fns: &[TokenStream2],
 ) -> syn::Result<()> {
     let library = build_schema(
@@ -50,6 +51,7 @@ pub(super) fn emit_json(
         enum_constants,
         bitflags_constants,
         value_structs,
+        constants,
         free_fns,
     )?;
     // These names have special meanings in exported signatures.
@@ -186,6 +188,7 @@ fn build_schema(
     enum_constants: &[TokenStream2],
     bitflags_constants: &[TokenStream2],
     value_structs: &[TokenStream2],
+    constants: &[TokenStream2],
     free_fns: &[TokenStream2],
 ) -> syn::Result<ffier_schema::Library> {
     let errors_parsed: Vec<_> = errors
@@ -222,6 +225,11 @@ fn build_schema(
     let value_structs_parsed: Vec<_> = value_structs
         .iter()
         .map(|item| syn::parse2::<MetaValueStruct>(item.clone()))
+        .collect::<syn::Result<_>>()?;
+
+    let constants_parsed: Vec<_> = constants
+        .iter()
+        .map(|item| syn::parse2::<MetaConst>(item.clone()))
         .collect::<syn::Result<_>>()?;
 
     let resolver = CTypeResolver::new(prefix, primitives_prefix);
@@ -560,6 +568,10 @@ fn build_schema(
         .iter()
         .map(|v| convert_value_struct(v, &resolver))
         .collect::<syn::Result<_>>()?;
+    let constants: Vec<_> = constants_parsed
+        .iter()
+        .map(|c| convert_const(c, &resolver))
+        .collect();
     let free_functions: Vec<_> = free_fns_parsed
         .iter()
         .map(|f| {
@@ -595,6 +607,7 @@ fn build_schema(
         errors,
         enum_constants,
         bitflags_constants,
+        constants,
         free_functions,
         traits,
         trait_impls,

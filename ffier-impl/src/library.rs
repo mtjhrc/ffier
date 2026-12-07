@@ -226,6 +226,27 @@ pub(crate) fn library_definition(input: TokenStream) -> TokenStream {
                     ));
                 }
             }
+            LibraryEntry::Const(path) => {
+                let alias_chain = to_chain_path(&meta_alias_for_type(path));
+
+                // Shim macro — constants carry no type tag and need no helper module.
+                // Same-named constants in different modules get different shims.
+                let path_name = path
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.ident != "crate")
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>()
+                    .join("_");
+                let shim_name = format_ident!("__ffier_const_{prefix_str}_{path_name}");
+                shim_macros.push(emit_library_shim(
+                    &shim_name,
+                    quote! {
+                        #alias_chain! { $prefix, 0, $callback $(, $($rest)*)? }
+                    },
+                ));
+                shim_names.push(shim_name);
+            }
             LibraryEntry::TraitImpl {
                 trait_path,
                 struct_path,
@@ -504,6 +525,8 @@ enum LibraryEntry {
     Value(syn::Path),
     /// A free function: `fn Path`
     FreeFn(syn::Path),
+    /// A constant with a literal value: `const Path`
+    Const(syn::Path),
 }
 
 /// Parse a `= N` type tag after an identifier. Returns the tag value.
@@ -671,6 +694,11 @@ impl Parse for LibraryInput {
                 let _: syn::Ident = input.parse()?;
                 let path: syn::Path = input.parse()?;
                 LibraryEntry::Value(path)
+            } else if input.peek(Token![const]) {
+                // `const Path`
+                input.parse::<Token![const]>()?;
+                let path: syn::Path = input.parse()?;
+                LibraryEntry::Const(path)
             } else if input.peek(Token![fn]) {
                 // `fn Path`
                 input.parse::<Token![fn]>()?;

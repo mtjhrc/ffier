@@ -98,6 +98,23 @@ void value_struct_slice(void) {
     assert(ft_slider_payload_code_sum(&payloads[0], 2) == 14);
 }
 
+/* Exported constants are header-only macros. */
+void exported_constants(void) {
+    static_assert(FT_MAX_WIDGETS == 64U, "u32");
+    static_assert(FT_MIN_TEMPERATURE == -273, "i32");
+    static_assert(FT_BUFFER_SIZE == 4096ULL, "usize");
+    static_assert(FT_BASE_OFFSET == -8, "isize");
+    static_assert(FT_BIG_LIMIT == UINT64_MAX, "u64");
+    static_assert(FT_I64_FLOOR == INT64_MIN, "i64 minimum");
+    static_assert(FT_VERBOSE_BY_DEFAULT, "bool");
+    assert(FT_SCALE_FACTOR > 0.12345678 && FT_SCALE_FACTOR < 0.12345679);
+    assert(FT_HALF == -0.5f);
+    assert(FT_UNIT_SCALE == 1.0);
+    assert(FT_MAX_SAFE_INTEGER == 9007199254740991.0);
+    static_assert(FT_OPTIONAL_LIMIT == 9U, "cfg-gated u32");
+    assert(strcmp(FT_GREETING, "hello \"ffier\"\n\\ \xc3\xa9? 12") == 0);
+}
+
 /* An enum or bitflags slice crosses as its integer representation. */
 void value_slice_of_enums_and_bitflags(void) {
     const uint32_t levels[3] = { FT_LOG_LEVEL_OFF, FT_LOG_LEVEL_WARN, FT_LOG_LEVEL_TRACE };
@@ -1888,6 +1905,7 @@ int main(int argc, char** argv) {
     RUN_TEST(value_struct_array_fields);
     RUN_TEST(fixed_array_parameter);
     RUN_TEST(value_struct_slice);
+    RUN_TEST(exported_constants);
     RUN_TEST(value_slice_of_enums_and_bitflags);
     RUN_TEST(value_slice_reaches_a_c_callback);
     #ifndef _WIN32

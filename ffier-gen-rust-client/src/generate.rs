@@ -11,7 +11,9 @@ use crate::ffi_traits::{C_REPR_ALIAS, TOKEN};
 use crate::formatting::rustfmt;
 use crate::functions::emit_free_function;
 use crate::traits::{emit_implementable_trait, emit_trait_impl};
-use crate::types::{emit_bitflags_type, emit_enum_type, emit_exported_type, emit_value_structs};
+use crate::types::{
+    emit_bitflags_type, emit_constant, emit_enum_type, emit_exported_type, emit_value_structs,
+};
 
 /// Generate one Rust client source supporting both Unix and Windows linking modes.
 /// The consuming crate selects the implementation with its `ffier-dynlookup` or
@@ -145,6 +147,11 @@ pub fn generate(lib: &Library) -> Result<String, String> {
 
     // 0c. Fixed-layout value structs
     emit_value_structs(&mut out, lib);
+
+    // 0d. Constants
+    for constant in &lib.constants {
+        emit_constant(&mut out, constant);
+    }
 
     // 1. Error enums
     // Emit shared error factory, payload, and static message declarations once.

@@ -199,3 +199,35 @@ fn owned_strings_cross_as_library_wrappers_in_gated_signatures() {
     assert!(source.contains("ffier: an optional owned string or path is unsupported"));
     assert!(!source.contains("Box<str>"));
 }
+
+#[test]
+fn constants_are_emitted_as_gated_rust_consts() {
+    let mut library = schema();
+    library.constants = serde_json::from_value(json!([
+        {"name": "LIMIT", "c_name": "PROBE_LIMIT", "doc": [" Upper bound."],
+         "value": {"kind": "uint", "rust_type": "u32", "value": 8}},
+        {"name": "FLOOR", "c_name": "PROBE_FLOOR",
+         "value": {"kind": "int", "rust_type": "i64", "value": -3}},
+        {"name": "SCALE", "c_name": "PROBE_SCALE",
+         "value": {"kind": "float", "rust_type": "f32", "value": 0.1f32 as f64}},
+        {"name": "TEXT", "c_name": "PROBE_TEXT", "value": {"kind": "str", "value": "a\"\n\u{e9}"}},
+        {"name": "ON", "c_name": "PROBE_ON", "value": {"kind": "bool", "value": true},
+         "cfg": Cfg::Feature("optional".into())},
+    ]))
+    .unwrap();
+    let source = generate(&library).unwrap();
+    for line in [
+        "#[doc = \" Upper bound.\"]\npub const LIMIT: u32 = 8;",
+        "pub const FLOOR: i64 = -3;",
+        "pub const SCALE: f32 = 0.1;",
+        "pub const TEXT: &str = \"a\\\"\\n\u{e9}\";",
+    ] {
+        assert!(source.contains(line), "missing `{line}`");
+    }
+    let before_on = source.split("pub const ON: bool = true;").next().unwrap();
+    let attr = before_on.trim_end().lines().last().unwrap();
+    assert!(
+        attr.starts_with("#[cfg(") && attr.contains("optional"),
+        "ON is not gated: `{attr}`"
+    );
+}

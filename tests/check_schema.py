@@ -106,6 +106,34 @@ def check_schema(schema_path: Path) -> None:
             f"cfg-gated items missing from schema: {missing_names}"
         )
 
+    constants = {item["name"]: item for item in schema["constants"]}
+    assert constants["MAX_WIDGETS"] == {
+        "name": "MAX_WIDGETS",
+        "c_name": "FT_MAX_WIDGETS",
+        "doc": [" Largest widget count."],
+        "value": {"kind": "uint", "rust_type": "u32", "value": 64},
+    }
+    assert constants["MIN_TEMPERATURE"]["doc"] == [
+        " Lowest temperature in kelvin offset.",
+        " Used by the thermostat tests.",
+    ]
+    assert constants["MIN_TEMPERATURE"]["value"] == {
+        "kind": "int", "rust_type": "i32", "value": -273
+    }
+    assert constants["BIG_LIMIT"]["value"]["value"] == 2**64 - 1
+    assert constants["I64_FLOOR"]["value"]["value"] == -(2**63)
+    assert constants["HALF"]["value"] == {"kind": "float", "rust_type": "f32", "value": -0.5}
+    assert constants["REEXPORTED_LIMIT"]["c_name"] == "FT_REEXPORTED_LIMIT"
+    assert constants["UNIT_SCALE"]["value"] == {
+        "kind": "float", "rust_type": "f64", "value": 1.0
+    }
+    assert constants["MAX_SAFE_INTEGER"]["value"]["value"] == 9007199254740991.0
+    assert constants["OPTIONAL_LIMIT"]["cfg"] == {"kind": "feature", "value": "optional-entry"}
+    assert constants["VERBOSE_BY_DEFAULT"]["value"] == {"kind": "bool", "value": True}
+    assert constants["GREETING"]["value"] == {
+        "kind": "str", "value": 'hello "ffier"\n\\ \u00e9? 12'
+    }
+
     all_items = [
         item
         for section in SCHEMA_SECTIONS

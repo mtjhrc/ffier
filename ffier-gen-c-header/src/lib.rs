@@ -19,9 +19,9 @@ use cfg::Header;
 pub use cfg::UnspecifiedFeatures;
 
 use ffier_schema::{
-    AbiOutParam, AbiReturn, Blessing, CResultConvention, Cfg, EnumType, ErrorType, ExportedType,
-    FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver, RefKind, Return,
-    TraitImpl, TypeRef,
+    AbiOutParam, AbiReturn, Blessing, CResultConvention, Cfg, ConstValue, EnumType, ErrorType,
+    ExportedType, FreeFunction, ImplementableTrait, Library, Method, Param, ParamType, Receiver,
+    RefKind, Return, TraitImpl, TypeRef,
 };
 
 /// Options controlling C header generation.
@@ -129,6 +129,8 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
             emit_enum_section(out, bf)
         });
     }
+
+    emit_constants(&mut out, lib, &assumptions);
 
     // Error sections
     for err in &lib.errors {
@@ -438,6 +440,90 @@ fn emit_enum_section(out: &mut Header, en: &EnumType) {
     for v in &en.variants {
         out.push_str(&format!("#define {} {}\n", v.c_name, v.value));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Exported constants
+// ---------------------------------------------------------------------------
+
+fn emit_constants(out: &mut Header, lib: &Library, assumptions: &cfg::Assumptions) {
+    if lib.constants.is_empty() {
+        return;
+    }
+    emit_section_header(out, "Constants");
+    for constant in &lib.constants {
+        cfg::block(out, assumptions, constant.cfg.as_ref(), |out| {
+            emit_doc_comment(out, &constant.doc, &Return::Void, "");
+            out.push_str(&format!(
+                "#define {} {}\n",
+                constant.c_name,
+                c_literal(&constant.value),
+            ));
+        });
+    }
+}
+
+/// Spell a constant as a C expression of the matching type.
+fn c_literal(value: &ConstValue) -> String {
+    match value {
+        ConstValue::Int { rust_type, value } => {
+            // `INT64_C` has exactly `int64_t`'s type and works in `#if`.
+            let spell = |magnitude: u64| match rust_type.as_str() {
+                "i64" => format!("INT64_C({magnitude})"),
+                "isize" => format!("{magnitude}LL"),
+                _ => magnitude.to_string(),
+            };
+            let min = match rust_type.as_str() {
+                "i8" => i64::from(i8::MIN),
+                "i16" => i64::from(i16::MIN),
+                "i32" => i64::from(i32::MIN),
+                _ => i64::MIN,
+            };
+            if *value == min {
+                // `-2147483648` would be a negation of an out-of-range literal.
+                format!("(-{} - 1)", spell(min.unsigned_abs() - 1))
+            } else if *value < 0 {
+                format!("(-{})", spell(value.unsigned_abs()))
+            } else {
+                spell(*value as u64)
+            }
+        }
+        ConstValue::Uint { rust_type, value } => match rust_type.as_str() {
+            "u8" | "u16" => value.to_string(),
+            "u32" => format!("{value}U"),
+            "u64" => format!("UINT64_C({value})"),
+            _ => format!("{value}ULL"),
+        },
+        ConstValue::Float { rust_type, value } => {
+            let text = ConstValue::float_literal(rust_type, *value);
+            let suffix = if rust_type == "f32" { "f" } else { "" };
+            if text.starts_with('-') {
+                format!("({text}{suffix})")
+            } else {
+                format!("{text}{suffix}")
+            }
+        }
+        ConstValue::Bool { value } => value.to_string(),
+        ConstValue::Str { value } => c_string_literal(value),
+    }
+}
+
+/// Spell UTF-8 text as a C string literal: printable ASCII is kept and every
+/// other byte is a three-digit octal escape, which cannot swallow a following
+/// digit. `?` is escaped so that no trigraph forms.
+fn c_string_literal(text: &str) -> String {
+    let mut out = String::from("\"");
+    for byte in text.bytes() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'?' => out.push_str("\\?"),
+            0x20..=0x7e => out.push(byte as char),
+            _ => out.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // ---------------------------------------------------------------------------

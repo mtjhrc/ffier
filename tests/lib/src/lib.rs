@@ -1669,6 +1669,57 @@ ffier::export_bitflags! {
 }
 
 // ---------------------------------------------------------------------------
+// Constants — literals exported as C #define and Rust consts
+// ---------------------------------------------------------------------------
+
+/// Largest widget count.
+#[ffier::export]
+pub const MAX_WIDGETS: u32 = 64;
+
+/// Lowest temperature in kelvin offset.
+/// Used by the thermostat tests.
+#[ffier::export]
+pub const MIN_TEMPERATURE: i32 = -273;
+
+#[ffier::export]
+pub const BUFFER_SIZE: usize = 4096;
+
+#[ffier::export]
+pub const BASE_OFFSET: isize = -8;
+
+#[ffier::export]
+pub const BIG_LIMIT: u64 = 18_446_744_073_709_551_615;
+
+#[ffier::export]
+pub const I64_FLOOR: i64 = -9_223_372_036_854_775_808;
+
+#[ffier::export]
+pub const SCALE_FACTOR: f64 = 0.123456789012345;
+
+#[ffier::export]
+pub const HALF: f32 = -0.5;
+
+#[ffier::export]
+pub const UNIT_SCALE: f64 = 1f64;
+
+#[ffier::export]
+pub const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
+
+#[ffier::export]
+pub const VERBOSE_BY_DEFAULT: bool = true;
+
+#[ffier::export]
+pub const GREETING: &str = "hello \"ffier\"\n\\ \u{e9}? 12";
+
+mod const_module {
+    #[ffier::export]
+    pub const REEXPORTED_LIMIT: u8 = 3;
+}
+
+#[ffier::reexport]
+pub use const_module::REEXPORTED_LIMIT;
+
+// ---------------------------------------------------------------------------
 // Free functions — not methods on any type
 // ---------------------------------------------------------------------------
 
@@ -2245,6 +2296,10 @@ pub mod optional_api {
 
     #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"optional-entry\""))]
     #[cfg_attr(not(feature = "ffi"), cfg(feature = "optional-entry"))]
+    pub const OPTIONAL_LIMIT: u32 = 9;
+
+    #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"optional-entry\""))]
+    #[cfg_attr(not(feature = "ffi"), cfg(feature = "optional-entry"))]
     pub trait OptionalWorker {
         #[cfg_attr(feature = "ffi", ffier(index = 0))]
         fn amplify(&self, input: i32) -> i32;
@@ -2614,6 +2669,21 @@ ffier::library_definition!("ft", library_tag = 1,
     #[cfg(feature = "optional-entry")]
     value crate::optional_api::OptionalSample,
     bitflags Permissions,
+    #[cfg(feature = "optional-entry")]
+    const crate::optional_api::OPTIONAL_LIMIT,
+    const REEXPORTED_LIMIT,
+    const crate::MAX_WIDGETS,
+    const crate::MIN_TEMPERATURE,
+    const crate::BUFFER_SIZE,
+    const crate::BASE_OFFSET,
+    const crate::BIG_LIMIT,
+    const crate::I64_FLOOR,
+    const crate::SCALE_FACTOR,
+    const crate::HALF,
+    const crate::UNIT_SCALE,
+    const crate::MAX_SAFE_INTEGER,
+    const crate::VERBOSE_BY_DEFAULT,
+    const crate::GREETING,
     value EventPayload,
     value InputEvent,
     value ArrayBundle,
