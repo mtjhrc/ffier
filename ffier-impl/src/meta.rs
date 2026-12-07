@@ -550,6 +550,201 @@ pub struct MetaEnumVariant {
 }
 
 // ---------------------------------------------------------------------------
+// Constant metadata
+// ---------------------------------------------------------------------------
+
+/// An exported `const` item with a literal value.
+pub struct MetaConst {
+    pub name: Ident,
+    pub prefix: String,
+    pub doc: Vec<String>,
+    pub value: ffier_schema::ConstValue,
+    /// `#[cfg(...)]` predicate for the constant. `None` = unconditional.
+    pub cfg_predicate: Option<TokenStream>,
+}
+
+impl HasPrefix for MetaConst {
+    fn prefix(&self) -> &str {
+        &self.prefix
+    }
+}
+
+/// Evaluate the declared type and literal initializer of an exported `const`.
+///
+/// Only literals are accepted: the proc macro cannot evaluate expressions.
+pub fn const_value(ty: &syn::Type, expr: &syn::Expr) -> syn::Result<ffier_schema::ConstValue> {
+    use ffier_schema::ConstValue;
+
+    let ty = crate::types::unwrap_invisible_group(ty);
+    let expr = unwrap_expr_group(expr);
+    let unsupported = || {
+        syn::Error::new_spanned(
+            ty,
+            "ffier: exported constants must have type `bool`, `&str`, `&'static str`, \
+             a primitive integer or `f32`/`f64`",
+        )
+    };
+
+    if let syn::Type::Reference(reference) = ty {
+        let elem = crate::types::unwrap_invisible_group(&reference.elem);
+        let is_str = matches!(elem, syn::Type::Path(p) if p.path.is_ident("str"));
+        let static_lifetime = reference
+            .lifetime
+            .as_ref()
+            .is_none_or(|lifetime| lifetime.ident == "static");
+        if !is_str || reference.mutability.is_some() || !static_lifetime {
+            return Err(unsupported());
+        }
+        let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(lit),
+            ..
+        }) = expr
+        else {
+            return Err(literal_error(expr, "a string literal"));
+        };
+        let value = lit.value();
+        if value.contains('\0') {
+            return Err(syn::Error::new_spanned(
+                lit,
+                "ffier: exported string constants cannot contain NUL bytes",
+            ));
+        }
+        return Ok(ConstValue::Str { value });
+    }
+
+    let syn::Type::Path(type_path) = ty else {
+        return Err(unsupported());
+    };
+    let name = type_path
+        .path
+        .get_ident()
+        .ok_or_else(unsupported)?
+        .to_string();
+    if !matches!(
+        name.as_str(),
+        "bool"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "usize"
+            | "f32"
+            | "f64"
+    ) {
+        return Err(unsupported());
+    }
+
+    // A negative literal is a unary minus applied to a literal.
+    let (negative, literal) = match expr {
+        syn::Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) => (true, unwrap_expr_group(inner)),
+        other => (false, other),
+    };
+    let lit = match literal {
+        syn::Expr::Lit(syn::ExprLit { lit, .. }) => lit,
+        _ => return Err(literal_error(expr, "a literal")),
+    };
+    let wrong_literal = |kind: &str| literal_error(expr, kind);
+
+    match name.as_str() {
+        "bool" => match (lit, negative) {
+            (syn::Lit::Bool(b), false) => Ok(ConstValue::Bool { value: b.value }),
+            _ => Err(wrong_literal("`true` or `false`")),
+        },
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+            let syn::Lit::Int(int) = lit else {
+                return Err(wrong_literal("an integer literal"));
+            };
+            // Parse as the declared type, so out-of-range values and a sign
+            // on an unsigned type are rejected by the type itself.
+            macro_rules! int_value {
+                ($ty:ty, $variant:ident, $wide:ty) => {{
+                    let text =
+                        format!("{}{}", if negative { "-" } else { "" }, int.base10_digits());
+                    let value = text.parse::<$ty>().map_err(|_| {
+                        syn::Error::new_spanned(
+                            expr,
+                            format!("ffier: `{text}` does not fit in `{name}`"),
+                        )
+                    })?;
+                    ConstValue::$variant {
+                        rust_type: name,
+                        value: value as $wide,
+                    }
+                }};
+            }
+            Ok(match name.as_str() {
+                "i8" => int_value!(i8, Int, i64),
+                "i16" => int_value!(i16, Int, i64),
+                "i32" => int_value!(i32, Int, i64),
+                "i64" => int_value!(i64, Int, i64),
+                "isize" => int_value!(isize, Int, i64),
+                "u8" => int_value!(u8, Uint, u64),
+                "u16" => int_value!(u16, Uint, u64),
+                "u32" => int_value!(u32, Uint, u64),
+                "u64" => int_value!(u64, Uint, u64),
+                _ => int_value!(usize, Uint, u64),
+            })
+        }
+        "f32" | "f64" => {
+            // `1f64` is lexed as an integer literal with a float suffix.
+            let digits = match lit {
+                syn::Lit::Float(float) => float.base10_digits().to_string(),
+                syn::Lit::Int(int) if matches!(int.suffix(), "f32" | "f64") => {
+                    int.base10_digits().to_string()
+                }
+                _ => return Err(wrong_literal("a floating-point literal")),
+            };
+            let invalid = || syn::Error::new_spanned(expr, "ffier: invalid floating-point literal");
+            let magnitude: f64 = if name == "f32" {
+                f64::from(digits.parse::<f32>().map_err(|_| invalid())?)
+            } else {
+                digits.parse().map_err(|_| invalid())?
+            };
+            if !magnitude.is_finite() {
+                return Err(syn::Error::new_spanned(
+                    expr,
+                    "ffier: constant is not a finite number",
+                ));
+            }
+            Ok(ConstValue::Float {
+                rust_type: name,
+                value: if negative { -magnitude } else { magnitude },
+            })
+        }
+        _ => unreachable!("type name checked above"),
+    }
+}
+
+fn literal_error(expr: &syn::Expr, expected: &str) -> syn::Error {
+    syn::Error::new_spanned(
+        expr,
+        format!(
+            "ffier: exported constants must be initialized with {expected} of the declared type"
+        ),
+    )
+}
+
+/// Strip the invisible and parenthesized groups `macro_rules!` wraps around
+/// captured expressions.
+fn unwrap_expr_group(mut expr: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Group(syn::ExprGroup { expr: inner, .. })
+    | syn::Expr::Paren(syn::ExprParen { expr: inner, .. }) = expr
+    {
+        expr = inner;
+    }
+    expr
+}
+
+// ---------------------------------------------------------------------------
 // Value struct metadata
 // ---------------------------------------------------------------------------
 
@@ -1472,6 +1667,54 @@ impl syn::parse::Parse for MetaEnum {
             prefix,
             repr,
             variants,
+            cfg_predicate,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Constant metadata parsing
+// ---------------------------------------------------------------------------
+
+impl syn::parse::Parse for MetaConst {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<Token![@]>()?;
+        let tag: Ident = input.parse()?;
+        if tag != "exported_const" {
+            return Err(syn::Error::new(tag.span(), "expected `exported_const`"));
+        }
+        parse_comma(input)?;
+
+        expect_key(input, "name")?;
+        let name: Ident = input.parse()?;
+        parse_comma(input)?;
+
+        expect_key(input, "prefix")?;
+        let prefix = parse_string(input)?;
+        parse_comma(input)?;
+
+        expect_key(input, "doc")?;
+        let doc = parse_bracketed_list(input, parse_string)?;
+        parse_comma(input)?;
+
+        expect_key(input, "rust_type")?;
+        let rust_type = parse_parenthesized_type(input)?;
+        parse_comma(input)?;
+
+        expect_key(input, "value")?;
+        let content;
+        syn::parenthesized!(content in input);
+        let expr: syn::Expr = content.parse()?;
+        let value = const_value(&rust_type, &expr)?;
+        parse_comma(input)?;
+
+        let cfg_predicate = parse_optional_cfg_predicate(input)?;
+
+        Ok(MetaConst {
+            name,
+            prefix,
+            doc,
+            value,
             cfg_predicate,
         })
     }

@@ -56,6 +56,9 @@ pub struct Library {
     /// Bitflags types exported as C `#define` constants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bitflags_constants: Vec<EnumType>,
+    /// Plain `const` items with literal values, exported via `#[ffier::export]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constants: Vec<Constant>,
     /// Free (non-method) functions exported via `#[ffier::export]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub free_functions: Vec<FreeFunction>,
@@ -957,6 +960,67 @@ pub struct EnumVariant {
     pub c_name: String,
     /// Numeric discriminant value.
     pub value: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/// A `const` item with a literal value, exported as a C `#define` and a Rust
+/// `pub const`. Needs no bridge symbol and no type registry entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Constant {
+    /// Rust constant name (e.g. "MAX_WIDGETS").
+    pub name: String,
+    /// C macro name (e.g. "FT_MAX_WIDGETS").
+    pub c_name: String,
+    /// Doc comment lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc: Vec<String>,
+    pub value: ConstValue,
+    /// Conditional compilation predicate gating this constant. `None` = unconditional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cfg: Option<Cfg>,
+}
+
+/// The type and literal value of an exported constant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConstValue {
+    /// Signed integer; `rust_type` is `i8`..`i64` or `isize`.
+    Int {
+        rust_type: String,
+        value: i64,
+    },
+    /// Unsigned integer; `rust_type` is `u8`..`u64` or `usize`.
+    Uint {
+        rust_type: String,
+        value: u64,
+    },
+    /// Floating point; `rust_type` is `f32` or `f64`.
+    Float {
+        rust_type: String,
+        value: f64,
+    },
+    Bool {
+        value: bool,
+    },
+    /// UTF-8 string without NUL bytes, typed `&'static str`.
+    Str {
+        value: String,
+    },
+}
+
+impl ConstValue {
+    /// Spell a float of `rust_type` (`f32` or `f64`) so that C and Rust both
+    /// read it back as the same floating-point literal, without a suffix.
+    pub fn float_literal(rust_type: &str, value: f64) -> String {
+        if rust_type == "f32" {
+            format!("{:?}", value as f32)
+        } else {
+            format!("{value:?}")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

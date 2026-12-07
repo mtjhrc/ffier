@@ -7,10 +7,12 @@ use ffier_schema::Cfg;
 use crate::cfg::emit_cfg_attr;
 use crate::ffi_traits::TOKEN;
 
+mod constants;
 mod enums;
 mod handles;
 mod values;
 
+pub(crate) use constants::emit_constant;
 pub(crate) use enums::{emit_bitflags_type, emit_enum_type};
 pub(crate) use handles::emit_exported_type;
 pub(crate) use values::emit_value_structs;

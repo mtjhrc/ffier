@@ -10,6 +10,7 @@ use syn::{
 
 use crate::cfg;
 
+mod constant;
 mod enums;
 mod function;
 mod inherent;
@@ -18,6 +19,7 @@ mod trait_impl;
 mod traits;
 mod value;
 
+use constant::exportable_const;
 use enums::exportable_enum;
 use function::exportable_free_fn;
 use inherent::exportable_struct_impl;
@@ -72,6 +74,14 @@ pub(crate) fn export(attr: TokenStream, item: TokenStream) -> TokenStream {
         return module::export(module, &export_cfg)
             .unwrap_or_else(syn::Error::into_compile_error)
             .into();
+    }
+
+    // Constant with a literal value
+    if let Ok(const_item) = syn::parse2::<syn::ItemConst>(item2.clone()) {
+        if let Err(error) = export_cfg.reject_inherent_contracts(&const_item) {
+            return error.to_compile_error().into();
+        }
+        return exportable_const(const_item, &export_cfg);
     }
 
     // 4. Free function

@@ -944,3 +944,88 @@ fn associated_returns_state_the_bound_guarantees() {
         "{header}"
     );
 }
+
+#[test]
+fn constants_are_defined_as_typed_literals_and_guarded_by_cfg() {
+    let mut schema = schema();
+    let constant = |name: &str, value: Value| json!({"name": name, "c_name": format!("FT_{name}"), "value": value});
+    let mut gated = constant("GATED", json!({"kind": "bool", "value": true}));
+    gated["cfg"] = json!(Cfg::Feature("extras".into()));
+    let mut documented = constant(
+        "DOC",
+        json!({"kind": "uint", "rust_type": "u8", "value": 7}),
+    );
+    documented["doc"] = json!([" Seven."]);
+    schema["constants"] = json!([
+        constant(
+            "I32_MIN",
+            json!({"kind": "int", "rust_type": "i32", "value": i32::MIN})
+        ),
+        constant(
+            "NEG",
+            json!({"kind": "int", "rust_type": "i8", "value": -5})
+        ),
+        constant(
+            "I64_MIN",
+            json!({"kind": "int", "rust_type": "i64", "value": i64::MIN})
+        ),
+        constant(
+            "U32",
+            json!({"kind": "uint", "rust_type": "u32", "value": 5})
+        ),
+        constant(
+            "U64",
+            json!({"kind": "uint", "rust_type": "usize", "value": u64::MAX})
+        ),
+        constant(
+            "BIG",
+            json!({"kind": "uint", "rust_type": "u64", "value": u64::MAX})
+        ),
+        constant(
+            "F32",
+            json!({"kind": "float", "rust_type": "f32", "value": -0.5})
+        ),
+        constant(
+            "F64",
+            json!({"kind": "float", "rust_type": "f64", "value": 2.0})
+        ),
+        constant("TEXT", json!({"kind": "str", "value": "a\"b\\c\n?\u{e9}1"})),
+        gated,
+        documented,
+    ]);
+    let header = header(schema);
+    for line in [
+        "#define FT_I32_MIN (-2147483647 - 1)",
+        "#define FT_NEG (-5)",
+        "#define FT_I64_MIN (-INT64_C(9223372036854775807) - 1)",
+        "#define FT_U32 5U",
+        "#define FT_U64 18446744073709551615ULL",
+        "#define FT_BIG UINT64_C(18446744073709551615)",
+        "#define FT_F32 (-0.5f)",
+        "#define FT_F64 2.0",
+        "#define FT_TEXT \"a\\\"b\\\\c\\012\\?\\303\\2511\"",
+        "#if defined(FT_CFG_FEATURE_EXTRAS)\n#define FT_GATED true\n#endif",
+        "/** Seven. */\n#define FT_DOC 7\n",
+    ] {
+        assert!(header.contains(line), "missing `{line}` in:\n{header}");
+    }
+}
+
+#[test]
+fn constants_that_redefine_header_macros_return_errors() {
+    let options = Options::default();
+    let constant = |name: &str| {
+        json!({"name": name, "c_name": format!("FT_{name}"),
+        "value": {"kind": "uint", "rust_type": "u8", "value": 1}})
+    };
+    for (constants, redefined) in [
+        (vec![constant("RESULT_SUCCESS")], "FT_RESULT_SUCCESS"),
+        (vec![constant("DUP"), constant("DUP")], "FT_DUP"),
+    ] {
+        let mut schema = schema();
+        schema["constants"] = json!(constants);
+        let library: Library = serde_json::from_value(schema).unwrap();
+        let error = generate(&library, "TEST_H", &options).unwrap_err();
+        assert!(error.contains(&format!("`{redefined}`")), "{error}");
+    }
+}

@@ -252,6 +252,7 @@ pub fn validate_library(lib: &Library, guard: &str) -> Result<(), String> {
         .chain(lib.enum_constants.iter().map(|item| item.cfg.as_ref()))
         .chain(lib.bitflags_constants.iter().map(|item| item.cfg.as_ref()))
         .chain(lib.value_structs.iter().map(|item| item.cfg.as_ref()))
+        .chain(lib.constants.iter().map(|item| item.cfg.as_ref()))
         .chain(lib.free_functions.iter().map(|item| item.cfg.as_ref()))
         .chain(methods.map(|method| method.cfg.as_ref()))
         .flatten();
@@ -280,12 +281,54 @@ pub fn validate_library(lib: &Library, guard: &str) -> Result<(), String> {
                 .flat_map(|en| &en.variants)
                 .map(|v| &v.c_name),
         )
+        .chain(lib.constants.iter().map(|constant| &constant.c_name))
         .chain(
             lib.errors
                 .iter()
                 .flat_map(|err| err.variants.iter().map(|v| &v.c_name)),
         )
         .chain(lib.traits.iter().map(|tr| &tr.type_tag_constant));
+    // An exported constant must not redefine a macro the header defines: the
+    // later `#define` would silently replace the earlier one.
+    let prim_pfx = format!("{}_", lib.primitives_prefix().to_ascii_uppercase());
+    let fixed_macros: Vec<String> = [
+        "RESULT_SUCCESS",
+        "STR",
+        "BYTES",
+        "PATH",
+        "VTABLE_LEN",
+        "VTABLE",
+        "TEMP_OBJ",
+        "PRIMITIVES_DEFINED",
+    ]
+    .iter()
+    .map(|suffix| format!("{prim_pfx}{suffix}"))
+    .collect();
+    let other_names: Vec<&String> = lib
+        .enum_constants
+        .iter()
+        .chain(&lib.bitflags_constants)
+        .flat_map(|en| en.variants.iter().map(|v| &v.c_name))
+        .chain(
+            lib.errors
+                .iter()
+                .flat_map(|err| err.variants.iter().map(|v| &v.c_name)),
+        )
+        .chain(lib.traits.iter().map(|tr| &tr.type_tag_constant))
+        .collect();
+    for (index, constant) in lib.constants.iter().enumerate() {
+        let name = &constant.c_name;
+        let duplicate = fixed_macros.contains(name)
+            || guard == name.as_str()
+            || other_names.contains(&name)
+            || lib.constants[..index].iter().any(|c| c.c_name == *name);
+        if duplicate {
+            return Err(format!(
+                "exported constant `{}` would redefine the C macro `{name}`; rename the constant",
+                constant.name
+            ));
+        }
+    }
     for name in constants {
         if name.starts_with(&reserved) {
             return Err(format!(

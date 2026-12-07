@@ -86,9 +86,9 @@ fn generate_one(item: TokenStream2, bridge: &Bridge) -> TokenStream2 {
             let code = generate_trait_impl_bridge(meta, bridge);
             wrap_cfg(cfg_attr, code)
         }
-        "exported_enum" | "exported_bitflags" | "exported_value" => {
-            // No bridge code needed — enums, bitflags, and value structs are
-            // plain values passed inline or by pointer.
+        "exported_enum" | "exported_bitflags" | "exported_value" | "exported_const" => {
+            // No bridge code needed — enums, bitflags, value structs and
+            // constants appear only in the schema and generated bindings.
             quote! {}
         }
         "exported_fn" => {
@@ -223,6 +223,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
     let mut bitflags_constants = Vec::new();
     let mut value_structs = Vec::new();
     let mut free_fns = Vec::new();
+    let mut constants = Vec::new();
 
     for item in &items {
         match peek_meta_tag(item).as_str() {
@@ -234,6 +235,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
             "exported_bitflags" => bitflags_constants.push(item.clone()),
             "exported_value" => value_structs.push(item.clone()),
             "exported_fn" => free_fns.push(item.clone()),
+            "exported_const" => constants.push(item.clone()),
             tag => {
                 let msg = format!("unknown metadata tag `@{tag}` in batch");
                 return quote! { compile_error!(#msg); };
@@ -724,6 +726,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         .chain(enum_constants.iter())
         .chain(bitflags_constants.iter())
         .chain(value_structs.iter())
+        .chain(constants.iter())
         .chain(free_fns.iter())
     {
         all_code.push(generate_one(item.clone(), &bridge));
@@ -822,6 +825,7 @@ pub(super) fn generate_batch_impl(input: TokenStream2) -> TokenStream2 {
         &enum_constants,
         &bitflags_constants,
         &value_structs,
+        &constants,
         &free_fns,
     ) {
         return error.to_compile_error();

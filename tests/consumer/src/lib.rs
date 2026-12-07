@@ -430,6 +430,22 @@ mod tests {
     }
 
     #[test]
+    fn test_exported_constants() {
+        assert_eq!(api::MAX_WIDGETS, 64u32);
+        assert_eq!(api::MIN_TEMPERATURE, -273i32);
+        assert_eq!(api::BUFFER_SIZE, 4096usize);
+        assert_eq!(api::BASE_OFFSET, -8isize);
+        assert_eq!(api::BIG_LIMIT, u64::MAX);
+        assert_eq!(api::I64_FLOOR, i64::MIN);
+        assert_eq!(api::SCALE_FACTOR, 0.123456789012345f64);
+        assert_eq!(api::HALF, -0.5f32);
+        assert_eq!(api::UNIT_SCALE, 1.0f64);
+        assert_eq!(api::MAX_SAFE_INTEGER, 9007199254740991.0f64);
+        assert!(api::VERBOSE_BY_DEFAULT);
+        assert_eq!(api::GREETING, "hello \"ffier\"\n\\ \u{e9}? 12");
+    }
+
+    #[test]
     fn test_bitflags_single_flag() {
         let w = make_widget();
         let perms = w.add_permission(api::Permissions::empty(), api::Permissions::EXECUTE);

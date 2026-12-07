@@ -36,6 +36,9 @@ static MACRO_COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// - **`trait Foo { ... }`** — declare a trait implementable from C via vtable
 /// - **`enum Foo { ... }`** — export enum variants as C constants
 /// - **`fn foo(...) { ... }`** — export a free function to C
+/// - **`const NAME: T = <literal>;`** — export a constant as a C `#define` and a
+///   Rust `pub const`. `T` is `bool`, `&str`, a primitive integer, `f32` or
+///   `f64`; the initializer must be a literal. Register it with `const NAME`.
 ///
 /// Trait definitions accept optional arguments:
 /// ```ignore
@@ -124,6 +127,8 @@ pub fn dispatch(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Every entry (except `TraitName for StructName`) must have an explicit
 /// type tag: `Name = N`. Tags must be nonzero and unique across the library.
 /// Entries can be bare paths or qualified paths (e.g. `crate::submod::Foo`).
+/// Entries without a type tag are `enum Path`, `bitflags Path`, `value Path`,
+/// `fn Path` and `const Path`.
 ///
 /// ```ignore
 /// ffier::library_definition!("mylib", library_tag = 1,

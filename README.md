@@ -253,7 +253,8 @@ anything else. Validation may be added in a later version.
 ## Features
 
 - **`#[ffier::export]`** -- export struct methods, trait definitions, trait
-  impls, enums, free functions, and fixed-layout value structs as C functions
+  impls, enums, free functions, and fixed-layout value structs as C functions,
+  and `const` items with literal values as C `#define`s and Rust constants
 - **`#[derive(FfiError)]`** -- export error enums with codes, messages, and
   optional data payloads (including `#[ffier(opaque)]` for non-marshallable
   fields like `anyhow::Error`)

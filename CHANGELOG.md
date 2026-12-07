@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Features
+
+- Export `const` items with literal values (`bool`, `&str`, integers, `f32`,
+  `f64`) through `#[ffier::export]` and a `const Path` entry in
+  `library_definition!`. The C header gets a `#define`, the Rust client a
+  `pub const`. The schema gains a `constants` section.
+
 ## 0.4.0
 
 ### Breaking changes

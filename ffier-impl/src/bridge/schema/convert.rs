@@ -6,10 +6,10 @@ use proc_macro2::TokenStream as TokenStream2;
 
 use super::types::CTypeResolver;
 use crate::meta::{
-    ArrayAccess, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData, MetaExportable,
-    MetaFreeFunction, MetaImplementable, MetaMethod, MetaMethodContext, MetaParamKind,
-    MetaReceiver, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct, camel_to_snake,
-    camel_to_upper_snake, option_inner,
+    ArrayAccess, MetaConst, MetaEnum, MetaError, MetaErrorField, MetaErrorVariantData,
+    MetaExportable, MetaFreeFunction, MetaImplementable, MetaMethod, MetaMethodContext,
+    MetaParamKind, MetaReceiver, MetaReturn, MetaTraitImpl, MetaTypePair, MetaValueStruct,
+    camel_to_snake, camel_to_upper_snake, option_inner,
 };
 use crate::return_shape::{ResultConv, ReturnShape, classify_return};
 
@@ -65,6 +65,17 @@ pub(super) fn convert_enum(meta: &MetaEnum, r: &CTypeResolver) -> ffier_schema::
                 }
             })
             .collect(),
+        cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
+    }
+}
+
+pub(super) fn convert_const(meta: &MetaConst, r: &CTypeResolver) -> ffier_schema::Constant {
+    let name = meta.name.to_string();
+    ffier_schema::Constant {
+        c_name: format!("{}{}", r.upper_pfx, name),
+        name,
+        doc: meta.doc.clone(),
+        value: meta.value.clone(),
         cfg: cfg_to_schema(meta.cfg_predicate.as_ref()),
     }
 }
