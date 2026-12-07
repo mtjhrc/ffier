@@ -26,7 +26,7 @@ SCHEMA_SECTIONS = (
 
 
 def check_schema(schema_path: Path) -> None:
-    schema = json.loads(schema_path.read_text())
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
     assert schema["metadata"] == {"version": "0.4.0"}
     schema_text = json.dumps(schema)
 
