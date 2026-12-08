@@ -1,14 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Features
-
-- Export `const` items with literal values (`bool`, `&str`, integers, `f32`,
-  `f64`) through `#[ffier::export]` and a `const Path` entry in
-  `library_definition!`. The C header gets a `#define`, the Rust client a
-  `pub const`. The schema gains a `constants` section.
-
 ## 0.4.0
 
 ### Breaking changes
@@ -44,6 +35,10 @@
 
 ### Added
 
+- Export `const` items with literal values (`bool`, `&str`, integers, `f32`,
+  `f64`) through `#[ffier::export]` and a `const Path` entry in
+  `library_definition!`. The C header gets a `#define`, the Rust client a
+  `pub const`. The schema gains a `constants` section.
 - Never-returning functions: `!`, `Never` and `Result<Never, E>`.
 - Associated types on exported traits, bounded by another exported trait. A C
   implementation returns a vtable object of the bound trait.
