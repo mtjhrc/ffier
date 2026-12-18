@@ -286,6 +286,8 @@ fn build_schema(
         ("RawHandle", primitive("HANDLE".into()), Blessing::RawHandle, None),
         ("BorrowedHandle", alias("RawHandle"), Blessing::BorrowedHandle, Some("handle")),
         ("OwnedHandle", alias("RawHandle"), Blessing::OwnedHandle, None),
+        ("RawSocket", primitive("SOCKET".into()), Blessing::RawSocket, None),
+        ("OwnedSocket", alias("RawSocket"), Blessing::OwnedSocket, None),
     ]
     .map(|(name, kind, bless, borrow)| (name, kind, Some(bless), borrow));
     for (name, kind, bless, borrow) in primitives.into_iter().chain(builtins) {

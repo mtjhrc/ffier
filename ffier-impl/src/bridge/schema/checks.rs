@@ -67,6 +67,8 @@ impl TypeChecks {
             "RawHandle" => quote! { ::std::os::windows::io::RawHandle },
             "BorrowedHandle" => quote! { ::std::os::windows::io::BorrowedHandle<'static> },
             "OwnedHandle" => quote! { ::std::os::windows::io::OwnedHandle },
+            "OwnedSocket" => quote! { ::std::os::windows::io::OwnedSocket },
+            "RawSocket" => quote! { ::std::os::windows::io::RawSocket },
             "FfierResult" => quote! { ::ffier::FfierResult },
             name if PRIMITIVES.contains(&name) => {
                 let ident = format_ident!("{name}");
