@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1
+
+### Added
+
+- Accept Windows `OwnedSocket` parameters and return values. Generated C
+  headers use Winsock's `SOCKET` and document that ownership of a socket
+  parameter transfers to the callee even on failure. Generated Rust clients
+  use `std::os::windows::io::OwnedSocket`.
+
 ## 0.4.0
 
 ### Breaking changes
