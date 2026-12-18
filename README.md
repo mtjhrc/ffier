@@ -15,10 +15,12 @@ generated C ABI wrapper (dynamic linking) by swapping a single `Cargo.toml`
 dependency.
 
 > [!CAUTION]
-> **Early-stage project.** The API, ABI, and JSON schema are **not stable** and
-> may change in the future. The end-to-end pipeline (annotated Rust code ->
-> C header + Rust client bindings) works and is tested, but the internals were
-> largely AI-generated and may contain bugs or need refactoring.
+> The ffier Rust API used by library authors and the JSON schema used by
+> binding generators are **unstable**.
+>
+> The project aims to keep the generated bindings and C ABI compatible
+> across releases, especially for libraries like libkrun that promise ABI
+> stability.
 
 ## Usage
 
