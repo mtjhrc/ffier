@@ -1,6 +1,6 @@
 [package]
 name = "ffier"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "Apache-2.0"
 repository.workspace = true
@@ -12,7 +12,7 @@ default = ["std"]
 std = ["ffier-rt/std", "ffier-bridge/std"]
 
 [dependencies]
-ffier-rt = { version = "0.4.0", path = "../ffier-rt" }
-ffier-bridge = { version = "0.4.0", path = "../ffier-bridge" }
-ffier-impl = { version = "0.4.0", path = "../ffier-impl" }
-ffier-builtins = { version = "0.4.0", path = "../ffier-builtins" }
+ffier-rt = { version = "0.4.1", path = "../ffier-rt" }
+ffier-bridge = { version = "0.4.1", path = "../ffier-bridge" }
+ffier-impl = { version = "0.4.1", path = "../ffier-impl" }
+ffier-builtins = { version = "0.4.1", path = "../ffier-builtins" }
