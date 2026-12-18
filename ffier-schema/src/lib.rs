@@ -98,6 +98,10 @@ pub enum Blessing {
     BorrowedHandle,
     /// Owned Windows handle (transfers ownership).
     OwnedHandle,
+    /// Raw Windows socket (SOCKET).
+    RawSocket,
+    /// Owned Windows socket (transfers ownership).
+    OwnedSocket,
     /// Annotated receiver return. The C ABI omits its success value.
     ReplacesSelf,
     /// Streaming string writer trait (PushStr).

@@ -201,7 +201,8 @@ def platform_cfg():
     assert schema['type_registry']['RawHandle']['kind'] == {'primitive': {'c_type': 'HANDLE'}}
     header(str(schema_path), 'platform.h', 'FFIER_PLATFORM_H', '--fn-typedefs')
     platform_header = (TARGET / 'platform.h').read_text()
-    assert '#include <windows.h>' in platform_header
+    assert platform_header.index('#include <winsock2.h>') < platform_header.index('#include <windows.h>')
+    assert 'SOCKET windows_handles_handle_api_take_socket(SOCKET socket /* ownership moves to the callee, also on failure */)' in platform_header
     assert 'void * ' not in platform_header and 'void *)' not in platform_header
     syntax(TARGET / 'platform.h')
 

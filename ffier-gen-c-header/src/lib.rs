@@ -78,6 +78,10 @@ pub fn generate(lib: &Library, guard: &str, opts: &Options) -> Result<String, St
     out.push_str("#include <string.h>\n");
     out.push_str("#if defined(__APPLE__)\n#include <TargetConditionals.h>\n#endif\n");
     out.push_str("#ifndef _WIN32\n#include <sys/types.h>\n#else\n");
+    // Include Winsock 2 before windows.h can pull in Winsock 1.
+    if lib.blessed(Blessing::RawSocket).is_some() {
+        out.push_str("#include <winsock2.h>\n");
+    }
     // The schema keeps `RawHandle` only when a declaration passes a `HANDLE`.
     if lib.blessed(Blessing::RawHandle).is_some() {
         out.push_str("#include <windows.h>\n");
@@ -871,7 +875,7 @@ fn ownership_note(type_ref: &TypeRef, lib: &Library) -> Option<&'static str> {
         Some("consumed, also on failure")
     } else if matches!(
         entry.bless,
-        Some(Blessing::OwnedFd) | Some(Blessing::OwnedHandle)
+        Some(Blessing::OwnedFd | Blessing::OwnedHandle | Blessing::OwnedSocket)
     ) {
         Some("ownership moves to the callee, also on failure")
     } else {

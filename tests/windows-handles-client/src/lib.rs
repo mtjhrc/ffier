@@ -30,6 +30,8 @@ mod tests {
         ffier::require(&[
             ffier::Symbol::WindowsHandlesHandleApiRaw,
             ffier::Symbol::WindowsHandlesHandleApiOptionalRaw,
+            #[cfg(windows)]
+            ffier::Symbol::WindowsHandlesHandleApiTakeSocket,
             ffier::Symbol::WindowsHandlesHandleApiTake,
             ffier::Symbol::WindowsHandlesHandleApiOptionalTake,
             ffier::Symbol::WindowsHandlesHandleApiFromReady,
@@ -41,6 +43,21 @@ mod tests {
             ffier::Symbol::WindowsHandlesReadySourceReadyIsValid,
         ])
         .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owned_socket_roundtrip() {
+        use std::net::UdpSocket;
+        use std::os::windows::io::{AsRawSocket, OwnedSocket};
+
+        init();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        let raw = socket.as_raw_socket();
+        let returned: OwnedSocket = HandleApi::take_socket(socket.into());
+        assert_eq!(returned.as_raw_socket(), raw);
+        assert_eq!(UdpSocket::from(returned).local_addr().unwrap(), address);
     }
 
     #[test]

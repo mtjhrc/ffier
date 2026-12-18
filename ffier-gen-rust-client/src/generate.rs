@@ -73,6 +73,8 @@ pub fn generate(lib: &Library) -> Result<String, String> {
             (Blessing::RawHandle, &["RawHandle"]),
             (Blessing::BorrowedHandle, &["BorrowedHandle"]),
             (Blessing::OwnedHandle, &["OwnedHandle"]),
+            (Blessing::RawSocket, &["RawSocket"]),
+            (Blessing::OwnedSocket, &["OwnedSocket"]),
         ];
         let mut symbols: Vec<&str> = Vec::new();
         for (blessing, syms) in handle_blessing_symbols {

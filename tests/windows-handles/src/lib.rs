@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, OwnedSocket, RawHandle};
 
 #[derive(Debug, ffier::FfiError)]
 #[non_exhaustive]
@@ -30,6 +30,11 @@ impl HandleApi {
     #[cfg(windows)]
     pub fn optional_raw(handle: Option<BorrowedHandle<'_>>) -> RawHandle {
         handle.map_or(core::ptr::null_mut(), |handle| handle.as_raw_handle())
+    }
+
+    #[cfg(windows)]
+    pub fn take_socket(socket: OwnedSocket) -> OwnedSocket {
+        socket
     }
 
     #[cfg(windows)]

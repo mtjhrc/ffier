@@ -772,6 +772,31 @@ mod fd {
     }
 }
 
+/// Transfer ownership of a Winsock SOCKET without closing it in the sender.
+#[cfg(windows)]
+mod windows_socket {
+    use std::os::windows::io::{FromRawSocket, IntoRawSocket, OwnedSocket, RawSocket};
+
+    use super::{FfiTransparent, FfiType, FromC, IntoC};
+
+    // OwnedSocket is repr(transparent) over a valid RawSocket.
+    unsafe impl<Tok> FfiTransparent<Tok> for OwnedSocket {}
+
+    impl<Tok> FfiType<Tok> for OwnedSocket {
+        type CRepr = RawSocket;
+    }
+    impl<Tok> IntoC<Tok> for OwnedSocket {
+        fn into_c(self) -> RawSocket {
+            self.into_raw_socket()
+        }
+    }
+    impl<Tok> FromC<Tok> for OwnedSocket {
+        unsafe fn from_c(socket: RawSocket) -> Self {
+            unsafe { OwnedSocket::from_raw_socket(socket) }
+        }
+    }
+}
+
 /// Windows handles cross as `void *`; `None` is null.
 #[cfg(windows)]
 mod windows_handle {
